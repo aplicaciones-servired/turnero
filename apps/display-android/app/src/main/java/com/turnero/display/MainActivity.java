@@ -15,9 +15,11 @@ import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -35,12 +37,15 @@ public class MainActivity extends Activity {
     private static final long VIGILANCIA_MS = 30000L;
     /** Pausa extra antes de arrancar: le da tiempo al WiFi a asociarse. */
     private static final long ARRANQUE_MS = 1500L;
+    /** Espera antes de recrear la pantalla si Android mato el motor del WebView. */
+    private static final long RECUPERACION_MS = 2000L;
 
     private WebView webView;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private String targetUrl;
     private boolean paginaOk = false;
     private boolean cargaFallida = false;
+    private boolean recuperando = false;
 
     private TextToSpeech tts;
     private boolean ttsListo = false;
@@ -68,6 +73,10 @@ public class MainActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setTurnScreenOn(true);
+            setShowWhenLocked(true);
+        }
 
         webView = new WebView(this);
         setContentView(webView);
@@ -123,6 +132,15 @@ public class MainActivity extends Activity {
                             + (error == null ? "" : " (" + error.getDescription() + ")")
                             + "\nURL: " + (request == null ? targetUrl : request.getUrl()));
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Sin esto, Android cierra toda la aplicacion cuando el motor del
+                // WebView se queda sin memoria. En un TV box pasa tras varias horas
+                // de video; la pantalla debe recuperarse sola.
+                recuperarPantalla();
+                return true;
             }
         });
 
@@ -307,6 +325,35 @@ public class MainActivity extends Activity {
             url = url + (url.contains("?") ? "&" : "?") + "screen=" + screenId.trim();
         }
         return url;
+    }
+
+    /** Recrea la Activity cuando el proceso de render del WebView muere. */
+    private void recuperarPantalla() {
+        if (recuperando) return;
+        recuperando = true;
+        paginaOk = false;
+        cargaFallida = true;
+        handler.removeCallbacksAndMessages(null);
+
+        final WebView roto = webView;
+        webView = null;
+        if (roto != null) {
+            try {
+                if (roto.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) roto.getParent()).removeView(roto);
+                }
+                roto.destroy();
+            } catch (Exception ignored) {
+            }
+        }
+
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!isFinishing() && !isDestroyed()) {
+                    recreate();
+                }
+            }
+        }, RECUPERACION_MS);
     }
 
     private void cargar() {
