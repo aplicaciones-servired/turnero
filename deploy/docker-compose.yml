@@ -32,6 +32,9 @@ services:
     volumes:
       - media:/app/apps/api/public/media
       - gradle-cache:/gradle-cache
+      # Conserva el debug.keystore para que las actualizaciones del APK se
+      # puedan instalar encima de la version anterior.
+      - android-home:/root/.android
       - android-build:/app/apps/display-android/app/build
       - apk-dist:/app/apps/display-android/dist
     networks:
@@ -85,6 +88,7 @@ services:
 volumes:
   media:
   gradle-cache:
+  android-home:
   android-build:
   apk-dist:
 
