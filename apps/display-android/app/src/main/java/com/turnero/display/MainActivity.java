@@ -2,7 +2,10 @@ package com.turnero.display;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.ToneGenerator;
@@ -12,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.view.View;
@@ -27,6 +31,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -39,6 +46,14 @@ public class MainActivity extends Activity {
     private static final long ARRANQUE_MS = 1500L;
     /** Espera antes de recrear la pantalla si Android mato el motor del WebView. */
     private static final long RECUPERACION_MS = 2000L;
+    /** Latido para el servicio de vigilancia (proceso aparte). */
+    private static final long LATIDO_MS = 15000L;
+    /** Recrea la pantalla cada 3 horas para liberar memoria acumulada. */
+    private static final long RECREAR_MS = 3L * 60L * 60L * 1000L;
+    /** Respaldo del vigilante: si el proceso muere, Android reabre la pantalla. */
+    private static final long ALARMA_MS = 10L * 60L * 1000L;
+    private static final int ALARMA_ID = 7102;
+    private static final String ARCHIVO_LATIDO = "turnero_latido.txt";
 
     private WebView webView;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -46,9 +61,12 @@ public class MainActivity extends Activity {
     private boolean paginaOk = false;
     private boolean cargaFallida = false;
     private boolean recuperando = false;
+    private long pausadoEn = 0L;
 
     private TextToSpeech tts;
     private boolean ttsListo = false;
+    private MediaPlayer mpAudio;
+    private boolean destruido = false;
 
     private final Runnable arrancar = new Runnable() {
         @Override public void run() { cargar(); }
@@ -63,11 +81,33 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable latido = new Runnable() {
+        @Override public void run() {
+            escribirLatido();
+            handler.postDelayed(this, LATIDO_MS);
+        }
+    };
+
+    private final Runnable recargaProgramada = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            try {
+                recreate();
+            } catch (Exception ignored) {
+            }
+            handler.postDelayed(this, RECREAR_MS);
+        }
+    };
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        destruido = false;
+        recuperando = false;
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(
                 WindowManager.LayoutParams.FLAG_FULLSCREEN,
@@ -163,6 +203,107 @@ public class MainActivity extends Activity {
             }
             handler.postDelayed(vigilante, VIGILANCIA_MS);
         }
+
+        iniciarVigilante();
+        programarAlarma();
+        handler.post(latido);
+        handler.postDelayed(recargaProgramada, RECREAR_MS);
+    }
+
+    // -------------------------------------------------------------- Vigilancia
+
+    /** Arranca el proceso aparte que reabre la pantalla si este proceso muere. */
+    private void iniciarVigilante() {
+        try {
+            Intent intent = new Intent(this, WatchdogService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Alarma de respaldo. El PendingIntent lo guarda Android, asi que puede
+     * abrir la pantalla aunque este proceso haya muerto y el servicio de
+     * vigilancia no pueda iniciar Activities en segundo plano.
+     */
+    private void programarAlarma() {
+        try {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am == null) {
+                return;
+            }
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pendiente = PendingIntent.getActivity(this, ALARMA_ID, intent, flags);
+            long cuando = SystemClock.elapsedRealtime() + ALARMA_MS;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Escribe PID + hora. El servicio de vigilancia lo lee desde otro proceso;
+     * si deja de actualizarse, la pantalla se reabre automaticamente.
+     */
+    private void escribirLatido() {
+        try {
+            String datos = android.os.Process.myPid()
+                    + ":" + System.currentTimeMillis()
+                    + ":" + SystemClock.elapsedRealtime();
+            File archivo = new File(getFilesDir(), ARCHIVO_LATIDO);
+            File temporal = new File(getFilesDir(), ARCHIVO_LATIDO + ".tmp");
+            // Se escribe aparte y se renombra para que el vigilante nunca lea
+            // un archivo a medio escribir y mate la pantalla por error.
+            escribirArchivo(temporal, datos);
+            if (!temporal.renameTo(archivo)) {
+                temporal.delete();
+                escribirArchivo(archivo, datos);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void escribirArchivo(File archivo, String datos) throws Exception {
+        FileOutputStream salida = new FileOutputStream(archivo, false);
+        OutputStreamWriter escritor = new OutputStreamWriter(salida, "UTF-8");
+        try {
+            escritor.write(datos);
+        } finally {
+            escritor.close();
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int nivel) {
+        super.onTrimMemory(nivel);
+        if (webView == null) {
+            return;
+        }
+        if (nivel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            try {
+                webView.clearCache(false);
+                webView.freeMemory();
+            } catch (Exception ignored) {
+            }
+        }
+        if (nivel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            handler.removeCallbacks(recargaProgramada);
+            handler.postDelayed(recargaProgramada, 5000L);
+        }
     }
 
     // ------------------------------------------------------------------ TTS
@@ -170,31 +311,43 @@ public class MainActivity extends Activity {
     private void iniciarTts() {
         tts = new TextToSpeech(getApplicationContext(), new TextToSpeech.OnInitListener() {
             @Override
-            public void onInit(int estado) {
-                if (estado == TextToSpeech.SUCCESS) {
-                    Locale locale = new Locale("es", "CO");
-                    int resultado = tts.setLanguage(locale);
-                    if (resultado == TextToSpeech.LANG_MISSING_DATA
-                            || resultado == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        tts.setLanguage(Locale.getDefault());
+            public void onInit(final int estado) {
+                // El callback puede llegar despues de onDestroy(); se configura
+                // en el hilo principal y se comprueba que la Activity siga viva.
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        configurarTts(estado);
                     }
-                    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                        @Override public void onStart(String id) { }
-
-                        @Override public void onDone(String id) { avisar(id); }
-
-                        @Override public void onError(String id) { avisar(id); }
-
-                        @Override public void onError(String id, int codigo) { avisar(id); }
-                    });
-                    ttsListo = true;
-                } else {
-                    // Sin motor de voz instalado: la pagina sigue funcionando,
-                    // pero no habla.
-                    ttsListo = false;
-                }
+                });
             }
         });
+    }
+
+    private void configurarTts(int estado) {
+        if (destruido || tts == null) {
+            return;
+        }
+        if (estado != TextToSpeech.SUCCESS) {
+            // Sin motor de voz instalado: la pagina sigue funcionando, pero no habla.
+            ttsListo = false;
+            return;
+        }
+        Locale locale = new Locale("es", "CO");
+        int resultado = tts.setLanguage(locale);
+        if (resultado == TextToSpeech.LANG_MISSING_DATA
+                || resultado == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts.setLanguage(Locale.getDefault());
+        }
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) { }
+
+            @Override public void onDone(String id) { avisar(id); }
+
+            @Override public void onError(String id) { avisar(id); }
+
+            @Override public void onError(String id, int codigo) { avisar(id); }
+        });
+        ttsListo = true;
     }
 
     /** Devuelve el control a la pagina cuando termino de hablar. */
@@ -243,29 +396,60 @@ public class MainActivity extends Activity {
             handler.post(new Runnable() {
                 @Override public void run() {
                     try {
+                        if (mpAudio != null) {
+                            try { mpAudio.release(); } catch (Exception ignored) { }
+                            mpAudio = null;
+                        }
                         final MediaPlayer mp = new MediaPlayer();
+                        mpAudio = mp;
                         mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                         try {
                             float v = (float) Math.max(0.1, Math.min(1.0, volume));
                             mp.setVolume(v, v);
                         } catch (Exception ignored) { }
-                        mp.setDataSource(u);
-                        mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                            @Override public void onPrepared(MediaPlayer mp2) { mp2.start(); }
-                        });
                         mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
                             @Override public void onCompletion(MediaPlayer mp2) {
+                                if (mpAudio == mp2) mpAudio = null;
                                 try { mp2.release(); } catch (Exception ignored) { }
                             }
                         });
                         mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                             @Override public boolean onError(MediaPlayer mp2, int what, int extra) {
+                                if (mpAudio == mp2) mpAudio = null;
                                 try { mp2.release(); } catch (Exception ignored) { }
                                 avisarAudioError();
                                 return true;
                             }
                         });
-                        mp.prepareAsync();
+                        // setDataSource() hace red: nunca debe ejecutarse en el hilo
+                        // principal o el TV box puede matar la app por ANR.
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    mp.setDataSource(u);
+                                    mp.prepare();
+                                    handler.post(new Runnable() {
+                                        @Override public void run() {
+                                            if (mpAudio != mp) {
+                                                try { mp.release(); } catch (Exception ignored) { }
+                                                return;
+                                            }
+                                            try {
+                                                mp.start();
+                                            } catch (Exception e) {
+                                                if (mpAudio == mp) mpAudio = null;
+                                                try { mp.release(); } catch (Exception ignored) { }
+                                                avisarAudioError();
+                                            }
+                                        }
+                                    });
+                                } catch (Exception e) {
+                                    if (mpAudio == mp) mpAudio = null;
+                                    try { mp.release(); } catch (Exception ignored) { }
+                                    avisarAudioError();
+                                }
+                            }
+                        }, "TurneroAudio").start();
                     } catch (Exception e) {
                         avisarAudioError();
                     }
@@ -439,10 +623,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // Pantalla de consulta: el boton ATRAS no debe cerrar la aplicacion.
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
-        } else {
-            super.onBackPressed();
         }
     }
 
@@ -450,22 +633,37 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (webView != null) webView.onResume();
+        // Si la tele estuvo apagada o en otra app mucho tiempo, la pagina puede
+        // haber quedado desconectada: se recarga al volver.
+        if (pausadoEn > 0
+                && SystemClock.elapsedRealtime() - pausadoEn > 5L * 60L * 1000L) {
+            paginaOk = false;
+            cargar();
+        }
+        pausadoEn = 0L;
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        pausadoEn = SystemClock.elapsedRealtime();
         if (webView != null) webView.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        destruido = true;
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
         }
+        ttsListo = false;
         if (tts != null) {
             try { tts.shutdown(); } catch (Exception ignored) { }
             tts = null;
+        }
+        if (mpAudio != null) {
+            try { mpAudio.release(); } catch (Exception ignored) { }
+            mpAudio = null;
         }
         if (webView != null) {
             webView.destroy();
