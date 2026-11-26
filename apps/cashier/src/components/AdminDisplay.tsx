@@ -17,10 +17,34 @@ type ApkStatus = {
   log: string[];
 };
 
+type ScreenStatus = {
+  screen: number;
+  online: boolean;
+  lastSeen: string;
+  secondsAgo: number;
+  source: string;
+  version: string | null;
+  ip: string | null;
+};
+
+type MonitorSnapshot = {
+  screens: ScreenStatus[];
+  now: string;
+  offlineAfterMs: number;
+};
+
 export function AdminDisplay() {
   const { data, refetch, isFetching } = useQuery<ApkStatus>({
     queryKey: ["apk"],
     queryFn: async () => (await api.get<ApkStatus>("/apk")).data,
+    staleTime: 0,
+  });
+
+  const monitor = useQuery<MonitorSnapshot>({
+    queryKey: ["monitor-screens"],
+    queryFn: async () =>
+      (await api.get<MonitorSnapshot>("/monitor/screens")).data,
+    refetchInterval: 5000,
     staleTime: 0,
   });
 
@@ -106,6 +130,21 @@ export function AdminDisplay() {
 
   const state = data?.state ?? "idle";
   const building = state === "building";
+  const expectedScreen = parseInt(data?.config.screen || "1", 10) || 1;
+  const monitorRows = [...(monitor.data?.screens ?? [])];
+  if (!monitorRows.some((screen) => screen.screen === expectedScreen)) {
+    monitorRows.push({
+      screen: expectedScreen,
+      online: false,
+      lastSeen: "",
+      secondsAgo: 0,
+      source: "",
+      version: null,
+      ip: null,
+    });
+  }
+  monitorRows.sort((a, b) => a.screen - b.screen);
+  const onlineCount = monitorRows.filter((screen) => screen.online).length;
 
   return (
     <div className="mx-auto max-w-3xl p-6">
@@ -114,6 +153,61 @@ export function AdminDisplay() {
         Genera una APK de la pantalla (navegador WebView) con la URL del display ya
         configurada. El TV necesita internet para cargar la página.
       </p>
+
+      <section className="mt-5 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-800">Pantallas en vivo</h3>
+          <span className="text-xs text-slate-400">
+            {monitor.data?.now
+              ? `Actualizado ${new Date(monitor.data.now).toLocaleTimeString("es-CO")}`
+              : "Sin datos"}
+          </span>
+        </div>
+        <p className="mt-1 text-xs text-slate-500">
+          {onlineCount} de {monitorRows.length} online · se considera apagada después de{" "}
+          {Math.round((monitor.data?.offlineAfterMs ?? 60_000) / 1000)} s sin señal.
+        </p>
+        {monitor.isError && (
+          <p className="mt-2 text-xs text-red-600">
+            No se pudo consultar el monitoreo de pantallas.
+          </p>
+        )}
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          {monitorRows.map((screen) => (
+            <div
+              key={screen.screen}
+              className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800">
+                  Pantalla {screen.screen}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 font-semibold ${
+                    screen.online
+                      ? "bg-emerald-100 text-emerald-700"
+                      : "bg-red-100 text-red-700"
+                  }`}
+                >
+                  {screen.online ? "Online" : "Offline"}
+                </span>
+              </div>
+              <p className="mt-1">
+                {screen.lastSeen
+                  ? `Última señal: ${new Date(screen.lastSeen).toLocaleTimeString("es-CO")} (hace ${screen.secondsAgo} s)`
+                  : "Sin señal registrada"}
+              </p>
+              {screen.source && (
+                <p className="text-slate-400">
+                  {screen.source}
+                  {screen.version ? ` · ${screen.version}` : ""}
+                  {screen.ip ? ` · ${screen.ip}` : ""}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
 
       <section className="mt-5 space-y-4 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="grid gap-4 sm:grid-cols-[1fr_160px]">

@@ -36,6 +36,7 @@ var videoFallback = false;
 var socket = null;
 var ocultarTurnoTimer = null;
 var intervaloFecha = null;
+var heartbeatTimer = null;
 //
 function iniciar() {
     //
@@ -77,10 +78,31 @@ function iniciar() {
         visualizador = parseInt(localStorage.visualizador, 10) || defaultScreen;
     }
     //
+    iniciarHeartbeat();
     traerIpVisualizador();
     cargarListaVisualizadores(2);
     //
     actualizarFecha();
+}
+
+function iniciarHeartbeat() {
+    enviarHeartbeat();
+    if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+    }
+    heartbeatTimer = setInterval(enviarHeartbeat, 15000);
+}
+
+function enviarHeartbeat() {
+    var payload = { screen: visualizador, source: 'web' };
+    if (CFG.version) {
+        payload.version = String(CFG.version);
+    }
+    fetch(apiBase + '/monitor/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    }).catch(function () {});
 }
 
 function actualizarFecha() {
@@ -162,6 +184,7 @@ function visualizadorSeleccionado(valor) {
     visualizador = valor;
     localStorage.visualizador = visualizador;
     //
+    enviarHeartbeat();
     traerIpVisualizador();
     //
     app.popup.close('.popover-visualizadores', true);

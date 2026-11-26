@@ -17,10 +17,19 @@ pipeline {
         skipDefaultCheckout(false)
     }
 
+    parameters {
+        choice(
+            name: 'MARCA',
+            choices: ['SERVIRED', 'MULTIRED'],
+            description: 'Marca del despliegue. Reemplaza MULTIRED <-> SERVIRED en todo el proyecto.'
+        )
+    }
+
     environment {
         COMPOSE_FILE = "deploy/docker-compose.yml"
         ENV_FILE     = "deploy/.env"
-        DOMAIN       = "turnero.serviredgane.cloud"
+        MARCA        = "${params.MARCA}"
+        DOMAIN       = "turnero.${params.MARCA.toLowerCase()}gane.cloud"
     }
 
     stages {
@@ -31,6 +40,13 @@ pipeline {
                 withCredentials([file(credentialsId: 'turnero-prod-env', variable: 'DEPLOY_ENV_CREDENTIAL')]) {
                     sh 'sh deploy/prepare-env.sh "${DEPLOY_ENV_CREDENTIAL}" "${ENV_FILE}"'
                 }
+            }
+        }
+
+        stage('Aplicar marca') {
+            steps {
+                sh "bash deploy/apply-brand.sh '${params.MARCA}' ."
+                sh "bash deploy/apply-brand.sh '${params.MARCA}' . --check"
             }
         }
 

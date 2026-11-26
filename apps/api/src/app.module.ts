@@ -18,6 +18,7 @@ import { ModulosModule } from "./modulos/modulos.module";
 import { TtsModule } from "./tts/tts.module";
 import { ReportsModule } from "./reports/reports.module";
 import { MediaModule } from "./media/media.module";
+import { MonitorModule } from "./monitor/monitor.module";
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { MediaModule } from "./media/media.module";
     TtsModule,
     ReportsModule,
     MediaModule,
+    MonitorModule,
   ],
   controllers: [AppController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
