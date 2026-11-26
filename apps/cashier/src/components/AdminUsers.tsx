@@ -149,7 +149,7 @@ export function AdminUsers() {
     <div className="mx-auto max-w-5xl space-y-5 p-6">
       <PageHeader
         title="Usuarios"
-        subtitle="Crea, edita o elimina permanentemente los usuarios del turnero (base MagisoftV1). Los administradores ven todo el panel; los asesores solo el modulo de llamados."
+        subtitle="Crea, edita o elimina permanentemente los usuarios del turnero (base MagisoftV2). Los administradores ven todo el panel; los asesores solo el modulo de llamados."
         actions={
           <Button onClick={openCreate}>
             <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">

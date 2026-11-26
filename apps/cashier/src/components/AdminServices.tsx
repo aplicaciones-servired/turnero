@@ -149,7 +149,7 @@ export function AdminServices() {
     <div className="mx-auto max-w-5xl space-y-5 p-6">
       <PageHeader
         title="Servicios"
-        subtitle="Se leen y guardan en vivo en la base MagisoftV1 (tablas servicio y relacionservicios). El prefijo aparece en el turno (ej. A-001)."
+        subtitle="Se leen y guardan en vivo en la base MagisoftV2 (tablas servicio y relacionservicios). El prefijo aparece en el turno (ej. A-001)."
         actions={
           <Button onClick={openCreate}>
             <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">

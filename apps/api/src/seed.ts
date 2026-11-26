@@ -13,7 +13,7 @@ async function seed() {
 
   await SettingRepo.findOrCreate({ where: { id: 1 } });
   console.log(
-    "Configuracion lista. Servicios y usuarios se leen en vivo de la base MagisoftV1."
+    "Configuracion lista. Servicios y usuarios se leen en vivo de la base MagisoftV2."
   );
 
   await app.close();

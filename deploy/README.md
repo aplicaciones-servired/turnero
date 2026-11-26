@@ -26,7 +26,7 @@ Internet
   └─ Cloudflare (HTTPS)
        └─ Nginx Proxy Manager (HTTP)   [contenedor ya existente en el servidor]
             └─ web  (nginx: sirve los 3 SPAs y hace de proxy hacia el API)
-                 └─ api  (NestJS + Sequelize)  ──>  MySQL  MagisoftV1 (172.20.1.92)
+                 └─ api  (NestJS + Sequelize)  ──>  MySQL  MagisoftV2 (172.20.1.92)
 ```
 
 - **Red:** `red-gane-int` (**externa**, compartida con Nginx Proxy Manager y otros
@@ -55,13 +55,13 @@ Internet
 | Variable | Descripción |
 |---|---|
 | `DB_HOST` / `DB_PORT` | Servidor MySQL (`172.20.1.92`, puerto `3306`). |
-| `DB_NAME` | Nombre de la base, **entre comillas por el espacio inicial**: `" MagisoftV1"`. |
+| `DB_NAME` | Nombre de la base, **entre comillas por el espacio inicial**: `" MagisoftV2"`. |
 | `DB_USER` / `DB_PASS` | Usuario y contraseña de MySQL. |
 | `DB_SYNCHRONIZE` | `false` en producción. |
 | `JWT_SECRET` / `JWT_EXPIRES` | Firma y vigencia de los tokens. |
 | `API_URL` | URL pública (`https://turnero.serviredgane.cloud`). |
 | `CORS_ORIGINS` | `https://turnero.serviredgane.cloud`. |
-| `SEDE_ID` / `EMP_ID` | Sede y empresa de MagisoftV1. |
+| `SEDE_ID` / `EMP_ID` | Sede y empresa de MagisoftV2. |
 | `ESTADO_ESPERA` / `ESTADO_LLAMANDO` / `ESTADO_TERMINADO` / `ESTADO_CANCELADO` | Estados de turno. |
 | `PRINTER_INTERFACE` | Cómo imprimir: `kiosk` (**el propio kiosco imprime**, como el master), `queue` (agente remoto), `tcp://IP:9100`, `win:Nombre`, `/dev/usb/lp0`, o vacío (`auto`). |
 | `PRINTER_AGENT_TOKEN` | Token compartido con el agente de impresión. **Obligatorio** cuando `PRINTER_INTERFACE=queue`. |

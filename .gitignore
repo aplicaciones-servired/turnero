@@ -17,7 +17,7 @@ coverage/
 
 # Volcados de base de datos (contienen datos reales)
 *.sql
-MagisoftV1.sql
+MagisoftV2.sql
 
 # Logs
 *.log

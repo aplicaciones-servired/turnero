@@ -22,7 +22,7 @@ export function buildSequelizeOptions(): SequelizeModuleOptions {
     host: process.env.DB_HOST ?? "127.0.0.1",
     username: process.env.DB_USER ?? "root",
     password: process.env.DB_PASS ?? "",
-    database: process.env.DB_NAME ?? "MagisoftV1",
+    database: process.env.DB_NAME ?? "MagisoftV2",
     models: [
       Usuario,
       Servicio,

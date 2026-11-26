@@ -14,7 +14,7 @@ import { Usuario } from "../models/usuario.model";
 import { CreateUserDto } from "./dto/create-user.dto";
 import { UpdateUserDto } from "./dto/update-user.dto";
 
-/** Valores de la columna `Rol` que entiende el sistema (MagisoftV1). */
+/** Valores de la columna `Rol` que entiende el sistema (MagisoftV2). */
 const ADMIN_ROLE = "ADMINISTRADOR";
 const CASHIER_ROLE = "ASESOR";
 
