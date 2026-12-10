@@ -1,11 +1,13 @@
 package com.turnero.display;
 
 import android.app.ActivityManager;
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Handler;
@@ -31,17 +33,22 @@ public class WatchdogService extends Service {
     private static final String TAG = "TurneroWatchdog";
     private static final String ARCHIVO_LATIDO = "turnero_latido.txt";
     private static final String CANAL = "turnero_vigilancia";
+    private static final String CANAL_RECUPERACION = "turnero_recuperacion";
     private static final int NOTIFICACION_ID = 7101;
+    private static final int NOTIFICACION_RECUPERACION_ID = 7104;
+    private static final int ALARMA_WATCHDOG_ID = 7105;
 
-    private static final long INTERVALO_MS = 30000L;
-    private static final long LATIDO_VIEJO_MS = 150000L;
-    private static final long ESPERA_ARRANQUE_MS = 60000L;
-    private static final long ESPERA_ENTRE_INTENTOS_MS = 120000L;
-    private static final long ESPERA_ANTES_DE_ABRIR_MS = 2500L;
+    private static final long INTERVALO_MS = 15000L;
+    private static final long LATIDO_VIEJO_MS = 60000L;
+    private static final long FONDO_MAX_MS = 60000L;
+    private static final long ESPERA_ARRANQUE_MS = 30000L;
+    private static final long ESPERA_ENTRE_INTENTOS_MS = 45000L;
+    private static final long ESPERA_ANTES_DE_ABRIR_MS = 2000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long inicio;
     private long ultimoIntento;
+    private long enFondoDesde = 0L;
 
     private final Runnable chequeo = new Runnable() {
         @Override public void run() {
@@ -80,9 +87,10 @@ public class WatchdogService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         // Si cierran la tarea desde el menu del TV box, volver a abrirla.
+        programarAlarmaApertura(1500L);
         handler.postDelayed(new Runnable() {
             @Override public void run() {
-                abrirPantalla();
+                abrirPantalla(true);
             }
         }, 1500L);
         super.onTaskRemoved(rootIntent);
@@ -90,6 +98,7 @@ public class WatchdogService extends Service {
 
     @Override
     public void onDestroy() {
+        programarAlarmaApertura(1500L);
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -104,9 +113,27 @@ public class WatchdogService extends Service {
         if (latido != null
                 && latido.elapsed <= ahora
                 && ahora - latido.elapsed < LATIDO_VIEJO_MS) {
+            if (latido.enPrimerPlano) {
+                enFondoDesde = 0L;
+                cancelarNotificacionRecuperacion();
+                return;
+            }
+            if (enFondoDesde == 0L) {
+                enFondoDesde = ahora;
+                return;
+            }
+            if (ahora - enFondoDesde < FONDO_MAX_MS) {
+                return;
+            }
+            if (ahora - ultimoIntento < ESPERA_ENTRE_INTENTOS_MS) {
+                return;
+            }
+            ultimoIntento = ahora;
+            abrirPantalla(false);
             return;
         }
 
+        enFondoDesde = 0L;
         if (ahora - ultimoIntento < ESPERA_ENTRE_INTENTOS_MS) {
             return;
         }
@@ -125,38 +152,126 @@ public class WatchdogService extends Service {
 
         handler.postDelayed(new Runnable() {
             @Override public void run() {
-                abrirPantalla();
+                abrirPantalla(true);
             }
         }, ESPERA_ANTES_DE_ABRIR_MS);
     }
 
-    private void abrirPantalla() {
+    private void abrirPantalla(boolean procesoMuerto) {
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+
         // Si la tarea de Turnero sigue en segundo plano, traerla al frente es
         // mas fiable que startActivity() en Android 10+.
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-            if (am != null) {
-                List<ActivityManager.AppTask> tareas = am.getAppTasks();
-                if (tareas != null && !tareas.isEmpty()) {
-                    ActivityManager.AppTask tarea = tareas.get(0);
-                    if (tarea != null && tarea.getTaskInfo() != null) {
-                        am.moveTaskToFront(tarea.getTaskInfo().id, 0);
-                        Log.i(TAG, "Intento traer la pantalla al frente");
+        if (!procesoMuerto) {
+            try {
+                ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                if (am != null) {
+                    List<ActivityManager.AppTask> tareas = am.getAppTasks();
+                    if (tareas != null && !tareas.isEmpty()) {
+                        ActivityManager.AppTask tarea = tareas.get(0);
+                        if (tarea != null && tarea.getTaskInfo() != null) {
+                            am.moveTaskToFront(tarea.getTaskInfo().id, 0);
+                            Log.i(TAG, "Intento traer la pantalla al frente");
+                        }
                     }
                 }
+            } catch (Throwable t) {
+                Log.w(TAG, "No se pudo traer la tarea al frente", t);
             }
-        } catch (Throwable t) {
-            Log.w(TAG, "No se pudo traer la tarea al frente", t);
         }
 
         try {
-            Intent intent = new Intent(this, MainActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(intent);
         } catch (Throwable t) {
             Log.w(TAG, "No se pudo abrir la pantalla", t);
+        }
+
+        programarAlarmaApertura(1500L);
+
+        // En Android 10+, startActivity() desde segundo plano puede quedar bloqueado
+        // si no se otorgo SYSTEM_ALERT_WINDOW. Un fullScreenIntent ayuda a traerla al frente.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            mostrarNotificacionRecuperacion(intent);
+        }
+    }
+
+    private void programarAlarmaApertura(long demoraMs) {
+        try {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am == null) {
+                return;
+            }
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pendiente = PendingIntent.getActivity(this, ALARMA_WATCHDOG_ID, intent, flags);
+            long cuando = SystemClock.elapsedRealtime() + demoraMs;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                } catch (SecurityException se) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                }
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void mostrarNotificacionRecuperacion(Intent intent) {
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pendiente = PendingIntent.getActivity(this, NOTIFICACION_RECUPERACION_ID, intent, flags);
+            Notification.Builder builder;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder = new Notification.Builder(this, CANAL_RECUPERACION);
+            } else {
+                builder = new Notification.Builder(this);
+            }
+            Notification notificacion = builder
+                    .setSmallIcon(android.R.drawable.stat_notify_sync)
+                    .setContentTitle("Turnero")
+                    .setContentText("Reabriendo pantalla de turnos")
+                    .setContentIntent(pendiente)
+                    .setFullScreenIntent(pendiente, true)
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_CALL)
+                    .build();
+            manager.notify(NOTIFICACION_RECUPERACION_ID, notificacion);
+            handler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    cancelarNotificacionRecuperacion();
+                }
+            }, 8000L);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void cancelarNotificacionRecuperacion() {
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(NOTIFICACION_RECUPERACION_ID);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -177,6 +292,9 @@ public class WatchdogService extends Service {
             latido.pid = Integer.parseInt(partes[0]);
             latido.wall = Long.parseLong(partes[1]);
             latido.elapsed = Long.parseLong(partes[2]);
+            if (partes.length >= 4) {
+                latido.enPrimerPlano = !"0".equals(partes[3]);
+            }
             return latido;
         } catch (Exception e) {
             return null;
@@ -218,6 +336,7 @@ public class WatchdogService extends Service {
         int pid;
         long wall;
         long elapsed;
+        boolean enPrimerPlano = true;
     }
 
     private void crearCanal() {
@@ -233,6 +352,12 @@ public class WatchdogService extends Service {
         canal.setShowBadge(false);
         canal.setSound(null, null);
         manager.createNotificationChannel(canal);
+
+        NotificationChannel canalRecup = new NotificationChannel(
+                CANAL_RECUPERACION, "Recuperacion Turnero", NotificationManager.IMPORTANCE_HIGH);
+        canalRecup.setShowBadge(false);
+        canalRecup.setSound(null, null);
+        manager.createNotificationChannel(canalRecup);
     }
 
     private Notification crearNotificacion() {

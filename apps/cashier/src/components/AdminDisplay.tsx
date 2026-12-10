@@ -310,6 +310,11 @@ export function AdminDisplay() {
               instalar.
             </li>
             <li>Abre la app "Turnero" — cargara la URL del display en pantalla completa.</li>
+            <li>
+              En Android TV 10+: en <em>Ajustes → Aplicaciones → Turnero</em> activa{" "}
+              <em>Mostrar sobre otras apps</em>, desactiva la optimizacion de bateria y
+              desactiva el protector de pantalla (o elige Turnero como app de inicio).
+            </li>
           </ol>
         </div>
       </section>

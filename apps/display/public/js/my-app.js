@@ -37,6 +37,10 @@ var socket = null;
 var ocultarTurnoTimer = null;
 var intervaloFecha = null;
 var heartbeatTimer = null;
+var videoActualSrc = '';
+var videoErrorTimer = null;
+var intervaloConteo = null;
+var audioWebActual = null;
 //
 function iniciar() {
     //
@@ -53,7 +57,10 @@ function iniciar() {
         //
         if (!videoFallback) {
             //
-            actualizarVideos();
+            if (videoErrorTimer) {
+                clearTimeout(videoErrorTimer);
+            }
+            videoErrorTimer = setTimeout(actualizarVideos, 3000);
         }
     };
     document.getElementById("video").onplaying = function () {
@@ -61,6 +68,19 @@ function iniciar() {
         videoFallas = 0;
     };
     document.getElementById("video").onended = function () {
+        if (arrayV.length === 1 && !videoFallback) {
+            try {
+                this.currentTime = 0;
+                var pr = this.play();
+                if (pr && pr.catch) {
+                    pr.catch(function () {
+                        cargarVideos(true);
+                    });
+                }
+                return;
+            } catch (e) {
+            }
+        }
         cargarVideos(true);
     };
     //
@@ -116,11 +136,12 @@ function actualizarFecha() {
 function consultarFecha() {
     app.request.post(urlServer + '?accion=fechaHora',
         function (rsp) {
-            //
-            var data = JSON.parse(rsp);
-            //
-            $$('#fecha').html(data.fecha);
-            $$('#hora').html(data.hora);
+            try {
+                var data = JSON.parse(rsp);
+                $$('#fecha').html(data.fecha);
+                $$('#hora').html(data.hora);
+            } catch (e) {
+            }
         });
 }
 //
@@ -142,9 +163,12 @@ function cargarListaVisualizadores(valor) {
     //
     app.request.post(urlServer + '?accion=cargarListaVisualizadores',
         function (rsp) {
-            //
-            var data = JSON.parse(rsp);
-            //
+            var data;
+            try {
+                data = JSON.parse(rsp);
+            } catch (e) {
+                return;
+            }
             if (data.length > 0) {
                 //
                 var camposV = '<p>Seleccionar visualizador</p><div class="list"><ul>';
@@ -180,6 +204,7 @@ function visualizadorSeleccionado(valor) {
     arrayV = [];
     visualizador = 0;
     videoA = 0;
+    videoActualSrc = '';
     //
     visualizador = valor;
     localStorage.visualizador = visualizador;
@@ -195,9 +220,12 @@ function traerIpVisualizador() {
     //
     app.request.post(urlServer + '?accion=traerIpVisualizador&visualizador=' + visualizador,
         function (rsp) {
-            //
-            var data = JSON.parse(rsp);
-            //
+            var data;
+            try {
+                data = JSON.parse(rsp);
+            } catch (e) {
+                return;
+            }
             if (data.length !== 2) {
                 //
                 iniciarSocket();
@@ -485,8 +513,11 @@ function animarConteo() {
     //
     var controlColorDiv = false;
     var controlColorDivT = 0;
+    if (intervaloConteo) {
+        clearInterval(intervaloConteo);
+    }
     //
-    var intervaloC = setInterval(function () {
+    intervaloConteo = setInterval(function () {
         //
         controlColorDivT++;
         //
@@ -509,7 +540,8 @@ function animarConteo() {
             divCon.style.background = "linear-gradient(to bottom, rgba(43,123,160,1) 0%, rgba(16,63,84,1) 100%)";
             divBorde.style.border = "2px #256e90 solid";
             //
-            clearInterval(intervaloC);
+            clearInterval(intervaloConteo);
+            intervaloConteo = null;
             //
             controlColorDivT = 0;
         }
@@ -521,12 +553,28 @@ function cargarVideos(reproducirSiguiente) {
     //
     app.request.post(urlServer + '?accion=cargarVideos&visualizador=' + visualizador,
         function (rsp) {
-            //
-            var data = JSON.parse(rsp);
+            var data;
+            try {
+                data = JSON.parse(rsp);
+            } catch (e) {
+                return;
+            }
+            if (!Array.isArray(data)) {
+                return;
+            }
             //
             arrayV = data;
+            var actualEnLista = false;
+            if (videoActualSrc) {
+                for (var i = 0; i < arrayV.length; i++) {
+                    if (urlVideos + arrayV[i]['nombreVideo'] + '.mp4' === videoActualSrc) {
+                        actualEnLista = true;
+                        break;
+                    }
+                }
+            }
             //
-            if (videoA === 0 || reproducirSiguiente || arrayV.length === 0) {
+            if (videoA === 0 || reproducirSiguiente || arrayV.length === 0 || (videoActualSrc && !actualEnLista)) {
                 //
                 actualizarVideos();
             }
@@ -535,6 +583,10 @@ function cargarVideos(reproducirSiguiente) {
 
 //
 function actualizarVideos() {
+    if (videoErrorTimer) {
+        clearTimeout(videoErrorTimer);
+        videoErrorTimer = null;
+    }
     //
     var videoR = document.getElementById("video");
     videoR.muted = true;
@@ -545,6 +597,7 @@ function actualizarVideos() {
         videoA = 0;
         videoFallas = 0;
         videoFallback = false;
+        videoActualSrc = '';
         videoR.pause();
         videoR.removeAttribute("src");
         videoR.load();
@@ -556,6 +609,7 @@ function actualizarVideos() {
         videoA = 0;
     }
 
+    var nextSrc;
     //
     if (arrayV.length > 0 && videoFallas <= arrayV.length) {
         //
@@ -563,7 +617,7 @@ function actualizarVideos() {
         //
         videoR.volume = isNaN(vol) ? 1 : vol;
         //
-        videoR.src = urlVideos + arrayV[videoA]['nombreVideo'] + '.mp4';
+        nextSrc = urlVideos + arrayV[videoA]['nombreVideo'] + '.mp4';
         //
         videoA++;
         videoFallas++;
@@ -576,9 +630,23 @@ function actualizarVideos() {
         //
         videoR.volume = 1;
         //
-        videoR.src = urlVideos + 'video.mp4';
+        nextSrc = urlVideos + 'video.mp4';
     }
     //
+    if (nextSrc === videoActualSrc && videoR.readyState >= 2) {
+        videoR.currentTime = 0;
+        var prSame = videoR.play();
+        if (prSame && prSame.catch) {
+            prSame.catch(function (error) {
+                console.warn("No se pudo iniciar el video:", error);
+            });
+        }
+        return;
+    }
+    //
+    videoActualSrc = nextSrc;
+    videoR.pause();
+    videoR.src = nextSrc;
     videoR.load();
     //
     var pr = videoR.play();
@@ -594,8 +662,12 @@ function cargarConfig() {
     //
     app.request.post(urlServer + '?accion=cargarConfig&visualizador=' + visualizador,
         function (rsp) {
-            //
-            var data = JSON.parse(rsp);
+            var data;
+            try {
+                data = JSON.parse(rsp);
+            } catch (e) {
+                return;
+            }
             //
             if (data.length > 0) {
                 //
@@ -698,11 +770,25 @@ function voz(text, volumen) {
     // que en tvbox viejos si funciona; el MediaPlayer nativo a veces no logra
     // el HTTPS. Por eso se intenta primero por Audio() y luego el nativo.
     function conAudioWeb(alFallar) {
+        function limpiarAudioWeb(el) {
+            if (audioWebActual === el) {
+                audioWebActual = null;
+            }
+            try { el.pause(); } catch (e) { }
+            try { el.removeAttribute('src'); } catch (e) { }
+            try { el.load(); } catch (e) { }
+        }
+
+        if (audioWebActual) {
+            limpiarAudioWeb(audioWebActual);
+        }
+
         var a;
         var terminado = false;
         var timer = null;
         try {
             a = new Audio();
+            audioWebActual = a;
         } catch (e) {
             alFallar();
             return;
@@ -712,8 +798,7 @@ function voz(text, volumen) {
             if (terminado) return;
             terminado = true;
             if (timer) clearTimeout(timer);
-            try { a.pause(); } catch (e) { }
-            try { a.src = ''; } catch (e) { }
+            limpiarAudioWeb(a);
             alFallar();
         }
         //
@@ -723,14 +808,17 @@ function voz(text, volumen) {
                 terminado = true;
                 if (timer) clearTimeout(timer);
             });
+            a.addEventListener('ended', function () {
+                limpiarAudioWeb(a);
+            });
             a.addEventListener('abort', fallar);
             a.addEventListener('error', fallar);
             a.src = urlTts;
             // Si en 2.5s no arranco, se prueba el reproductor nativo.
             timer = setTimeout(function () {
                 if (terminado) return;
-                try { a.pause(); } catch (e) { }
-                try { a.src = ''; } catch (e) { }
+                terminado = true;
+                limpiarAudioWeb(a);
                 alFallar();
             }, 2500);
             var p = a.play();

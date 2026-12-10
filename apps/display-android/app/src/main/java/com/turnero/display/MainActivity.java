@@ -3,7 +3,9 @@ package com.turnero.display;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlarmManager;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
@@ -15,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -48,12 +51,19 @@ public class MainActivity extends Activity {
     private static final long RECUPERACION_MS = 2000L;
     /** Latido para el servicio de vigilancia (proceso aparte). */
     private static final long LATIDO_MS = 15000L;
-    /** Recrea la pantalla cada 3 horas para liberar memoria acumulada. */
-    private static final long RECREAR_MS = 3L * 60L * 60L * 1000L;
-    /** Respaldo del vigilante: si el proceso muere, Android reabre la pantalla. */
-    private static final long ALARMA_MS = 10L * 60L * 1000L;
+    /** Recarga periodica del WebView cada 4 horas para liberar memoria acumulada. */
+    private static final long RECARGA_MS = 4L * 60L * 60L * 1000L;
+    /** Dead-man's switch: se reprograma cada 15s en primer plano; solo dispara si el proceso muere o se congela. */
+    private static final long ALARMA_DEADMAN_MS = 2L * 60L * 1000L;
+    /** Alarma corta cuando la app pasa a segundo plano (p. ej. protector de pantalla o launcher). */
+    private static final long ALARMA_BG_MS = 75000L;
+    /** Alarma inmediata tras una excepcion no capturada. */
+    private static final long ALARMA_CRASH_MS = 3000L;
     private static final int ALARMA_ID = 7102;
+    private static final int NOTIFICACION_RECUPERACION_ID = 7104;
     private static final String ARCHIVO_LATIDO = "turnero_latido.txt";
+
+    private static volatile boolean crashHandlerInstalado = false;
 
     private WebView webView;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -61,8 +71,10 @@ public class MainActivity extends Activity {
     private boolean paginaOk = false;
     private boolean cargaFallida = false;
     private boolean recuperando = false;
+    private volatile boolean enPrimerPlano = false;
     private long pausadoEn = 0L;
 
+    private PowerManager.WakeLock wakeLock;
     private TextToSpeech tts;
     private boolean ttsListo = false;
     private MediaPlayer mpAudio;
@@ -84,6 +96,9 @@ public class MainActivity extends Activity {
     private final Runnable latido = new Runnable() {
         @Override public void run() {
             escribirLatido();
+            if (enPrimerPlano) {
+                programarAlarma(ALARMA_DEADMAN_MS);
+            }
             handler.postDelayed(this, LATIDO_MS);
         }
     };
@@ -93,21 +108,25 @@ public class MainActivity extends Activity {
             if (isFinishing() || isDestroyed()) {
                 return;
             }
-            try {
-                recreate();
-            } catch (Exception ignored) {
+            if (enPrimerPlano && webView != null && targetUrl != null) {
+                try {
+                    webView.clearCache(true);
+                    cargar();
+                } catch (Exception ignored) {
+                }
             }
-            handler.postDelayed(this, RECREAR_MS);
+            handler.postDelayed(this, RECARGA_MS);
         }
     };
 
-    @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         destruido = false;
         recuperando = false;
+        instalarCrashHandler();
+
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(
                 WindowManager.LayoutParams.FLAG_FULLSCREEN,
@@ -118,6 +137,35 @@ public class MainActivity extends Activity {
             setShowWhenLocked(true);
         }
 
+        inicializarWebView();
+        iniciarTts();
+        hideSystemUi();
+
+        targetUrl = construirUrl();
+        if (targetUrl == null) {
+            webView.loadDataWithBaseURL(null,
+                    "<html><body style='background:#000;color:#fff;font-family:sans-serif;"
+                            + "display:flex;align-items:center;justify-content:center;height:100%;margin:0'>"
+                            + "<div style='text-align:center'>Turnero<br><br>URL no configurada</div>"
+                            + "</body></html>",
+                    "text/html", "utf-8", null);
+        } else {
+            if (hayRed()) {
+                handler.postDelayed(arrancar, ARRANQUE_MS);
+            } else {
+                handler.postDelayed(arrancar, REINTENTO_MS);
+            }
+            handler.postDelayed(vigilante, VIGILANCIA_MS);
+        }
+
+        iniciarVigilante();
+        programarAlarma(ALARMA_DEADMAN_MS);
+        handler.post(latido);
+        handler.postDelayed(recargaProgramada, RECARGA_MS);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void inicializarWebView() {
         webView = new WebView(this);
         setContentView(webView);
 
@@ -183,34 +231,57 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+    }
 
-        iniciarTts();
-        hideSystemUi();
-
-        targetUrl = construirUrl();
-        if (targetUrl == null) {
-            webView.loadDataWithBaseURL(null,
-                    "<html><body style='background:#000;color:#fff;font-family:sans-serif;"
-                            + "display:flex;align-items:center;justify-content:center;height:100%;margin:0'>"
-                            + "<div style='text-align:center'>Turnero<br><br>URL no configurada</div>"
-                            + "</body></html>",
-                    "text/html", "utf-8", null);
-        } else {
-            if (hayRed()) {
-                handler.postDelayed(arrancar, ARRANQUE_MS);
-            } else {
-                handler.postDelayed(arrancar, REINTENTO_MS);
-            }
-            handler.postDelayed(vigilante, VIGILANCIA_MS);
+    private void instalarCrashHandler() {
+        if (crashHandlerInstalado) {
+            return;
         }
-
-        iniciarVigilante();
-        programarAlarma();
-        handler.post(latido);
-        handler.postDelayed(recargaProgramada, RECREAR_MS);
+        crashHandlerInstalado = true;
+        final Context appCtx = getApplicationContext();
+        final Thread.UncaughtExceptionHandler previo = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread thread, Throwable ex) {
+                try {
+                    programarReapertura(appCtx, ALARMA_CRASH_MS);
+                    new File(appCtx.getFilesDir(), ARCHIVO_LATIDO).delete();
+                } catch (Throwable ignored) {
+                }
+                if (previo != null) {
+                    previo.uncaughtException(thread, ex);
+                }
+            }
+        });
     }
 
     // -------------------------------------------------------------- Vigilancia
+
+    @SuppressLint("WakelockTimeout")
+    private void adquirirWakeLock() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "turnero:display_wakelock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void liberarWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     /** Arranca el proceso aparte que reabre la pantalla si este proceso muere. */
     private void iniciarVigilante() {
@@ -225,29 +296,38 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void programarAlarma(long demoraMs) {
+        programarReapertura(this, demoraMs);
+    }
+
     /**
      * Alarma de respaldo. El PendingIntent lo guarda Android, asi que puede
      * abrir la pantalla aunque este proceso haya muerto y el servicio de
      * vigilancia no pueda iniciar Activities en segundo plano.
      */
-    private void programarAlarma() {
+    public static void programarReapertura(Context ctx, long demoraMs) {
         try {
-            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
             if (am == null) {
                 return;
             }
-            Intent intent = new Intent(this, MainActivity.class);
+            Intent intent = new Intent(ctx, MainActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 flags |= PendingIntent.FLAG_IMMUTABLE;
             }
-            PendingIntent pendiente = PendingIntent.getActivity(this, ALARMA_ID, intent, flags);
-            long cuando = SystemClock.elapsedRealtime() + ALARMA_MS;
+            PendingIntent pendiente = PendingIntent.getActivity(ctx, ALARMA_ID, intent, flags);
+            long cuando = SystemClock.elapsedRealtime() + demoraMs;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                } catch (SecurityException se) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                }
             } else {
                 am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
             }
@@ -256,14 +336,15 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Escribe PID + hora. El servicio de vigilancia lo lee desde otro proceso;
-     * si deja de actualizarse, la pantalla se reabre automaticamente.
+     * Escribe PID + hora + estado en primer plano. El servicio de vigilancia lo lee
+     * desde otro proceso; si deja de actualizarse o pasa a segundo plano, reabre la pantalla.
      */
     private void escribirLatido() {
         try {
             String datos = android.os.Process.myPid()
                     + ":" + System.currentTimeMillis()
-                    + ":" + SystemClock.elapsedRealtime();
+                    + ":" + SystemClock.elapsedRealtime()
+                    + ":" + (enPrimerPlano ? "1" : "0");
             File archivo = new File(getFilesDir(), ARCHIVO_LATIDO);
             File temporal = new File(getFilesDir(), ARCHIVO_LATIDO + ".tmp");
             // Se escribe aparte y se renombra para que el vigilante nunca lea
@@ -293,14 +374,16 @@ public class MainActivity extends Activity {
         if (webView == null) {
             return;
         }
-        if (nivel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (nivel == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                || nivel == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                || nivel >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
             try {
                 webView.clearCache(false);
                 webView.freeMemory();
             } catch (Exception ignored) {
             }
         }
-        if (nivel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        if (nivel == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL && enPrimerPlano) {
             handler.removeCallbacks(recargaProgramada);
             handler.postDelayed(recargaProgramada, 5000L);
         }
@@ -444,9 +527,13 @@ public class MainActivity extends Activity {
                                         }
                                     });
                                 } catch (Exception e) {
-                                    if (mpAudio == mp) mpAudio = null;
                                     try { mp.release(); } catch (Exception ignored) { }
-                                    avisarAudioError();
+                                    handler.post(new Runnable() {
+                                        @Override public void run() {
+                                            if (mpAudio == mp) mpAudio = null;
+                                            avisarAudioError();
+                                        }
+                                    });
                                 }
                             }
                         }, "TurneroAudio").start();
@@ -511,9 +598,9 @@ public class MainActivity extends Activity {
         return url;
     }
 
-    /** Recrea la Activity cuando el proceso de render del WebView muere. */
+    /** Reconstruye el WebView en el sitio cuando su proceso de render muere. */
     private void recuperarPantalla() {
-        if (recuperando) return;
+        if (recuperando || destruido) return;
         recuperando = true;
         paginaOk = false;
         cargaFallida = true;
@@ -533,8 +620,15 @@ public class MainActivity extends Activity {
 
         handler.postDelayed(new Runnable() {
             @Override public void run() {
-                if (!isFinishing() && !isDestroyed()) {
-                    recreate();
+                if (!isFinishing() && !isDestroyed() && !destruido) {
+                    inicializarWebView();
+                    recuperando = false;
+                    handler.post(latido);
+                    handler.postDelayed(vigilante, VIGILANCIA_MS);
+                    handler.postDelayed(recargaProgramada, RECARGA_MS);
+                    if (targetUrl != null) {
+                        cargar();
+                    }
                 }
             }
         }, RECUPERACION_MS);
@@ -630,8 +724,28 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        hideSystemUi();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        enPrimerPlano = true;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(NOTIFICACION_RECUPERACION_ID);
+            }
+        } catch (Throwable ignored) {
+        }
+        adquirirWakeLock();
+        iniciarVigilante();
+        escribirLatido();
+        programarAlarma(ALARMA_DEADMAN_MS);
+        hideSystemUi();
         if (webView != null) webView.onResume();
         // Si la tele estuvo apagada o en otra app mucho tiempo, la pagina puede
         // haber quedado desconectada: se recarga al volver.
@@ -645,14 +759,19 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        super.onPause();
+        enPrimerPlano = false;
         pausadoEn = SystemClock.elapsedRealtime();
+        escribirLatido();
+        programarAlarma(ALARMA_BG_MS);
         if (webView != null) webView.onPause();
+        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         destruido = true;
+        enPrimerPlano = false;
+        liberarWakeLock();
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
         }

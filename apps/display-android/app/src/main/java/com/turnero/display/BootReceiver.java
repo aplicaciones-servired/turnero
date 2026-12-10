@@ -43,7 +43,8 @@ public class BootReceiver extends BroadcastReceiver {
             Intent pantalla = new Intent(context, MainActivity.class);
             pantalla.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 flags |= PendingIntent.FLAG_IMMUTABLE;
@@ -51,7 +52,11 @@ public class BootReceiver extends BroadcastReceiver {
             PendingIntent pendiente = PendingIntent.getActivity(context, ALARMA_ID, pantalla, flags);
             long cuando = SystemClock.elapsedRealtime() + ARRANQUE_MS;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                } catch (SecurityException se) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
+                }
             } else {
                 am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, cuando, pendiente);
             }
