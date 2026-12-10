@@ -26,7 +26,7 @@ export class CreateUserDto {
   @MaxLength(100)
   password!: string;
 
-  @IsIn(["admin", "cashier"])
+  @IsIn(["admin", "cashier", "compliance"])
   role!: UserRole;
 
   @IsOptional()

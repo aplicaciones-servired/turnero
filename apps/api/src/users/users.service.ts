@@ -17,6 +17,7 @@ import { UpdateUserDto } from "./dto/update-user.dto";
 /** Valores de la columna `Rol` que entiende el sistema (MagisoftV2). */
 const ADMIN_ROLE = "ADMINISTRADOR";
 const CASHIER_ROLE = "ASESOR";
+const COMPLIANCE_ROLE = "CUMPLIMIENTO";
 
 @Injectable()
 export class UsersService {
@@ -34,7 +35,16 @@ export class UsersService {
   }
 
   private mapRole(rol: string | null): UserRole {
-    return (rol ?? "").trim().toUpperCase() === ADMIN_ROLE ? "admin" : "cashier";
+    const normalized = (rol ?? "").trim().toUpperCase();
+    if (normalized === ADMIN_ROLE) return "admin";
+    if (normalized === COMPLIANCE_ROLE) return "compliance";
+    return "cashier";
+  }
+
+  private toDbRole(role: UserRole): string {
+    if (role === "admin") return ADMIN_ROLE;
+    if (role === "compliance") return COMPLIANCE_ROLE;
+    return CASHIER_ROLE;
   }
 
   private hash(password: string): string {
@@ -121,7 +131,7 @@ export class UsersService {
       NombreUsuario: cedula,
       NombreCompleto: nombre,
       Correo: dto.email?.trim() || null,
-      Rol: dto.role === "admin" ? ADMIN_ROLE : CASHIER_ROLE,
+      Rol: this.toDbRole(dto.role),
       Estado: "ACTIVO",
       Contrasena: this.hash(dto.password),
       LlamadoTv: null,
@@ -164,7 +174,7 @@ export class UsersService {
     if (dto.role !== undefined && dto.role !== this.mapRole(user.Rol)) {
       // Solo se reescribe el Rol si el administrador realmente lo cambio, para no
       // alterar roles propios del sistema legacy (ej. "CAJERA", "AUXILIAR").
-      patch.Rol = dto.role === "admin" ? ADMIN_ROLE : CASHIER_ROLE;
+      patch.Rol = this.toDbRole(dto.role);
     }
 
     if (dto.active !== undefined) patch.Eliminado = dto.active ? 0 : 1;

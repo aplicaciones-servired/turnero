@@ -7,6 +7,12 @@ import { Alert, Badge, Button, Card, Field, Modal, PageHeader, Toggle, errorMess
 
 type Role = UserRole;
 
+const ROLE_META: Record<Role, { label: string; tone: "blue" | "amber" | "slate" }> = {
+  admin: { label: "Administrador", tone: "blue" },
+  compliance: { label: "Cumplimiento", tone: "amber" },
+  cashier: { label: "Asesor", tone: "slate" },
+};
+
 type FormState = {
   username: string;
   displayName: string;
@@ -149,7 +155,7 @@ export function AdminUsers() {
     <div className="mx-auto max-w-5xl space-y-5 p-6">
       <PageHeader
         title="Usuarios"
-        subtitle="Crea, edita o elimina permanentemente los usuarios del turnero (base MagisoftV2). Los administradores ven todo el panel; los asesores solo el modulo de llamados."
+        subtitle="Crea, edita o elimina permanentemente los usuarios del turnero (base MagisoftV2). Los administradores ven todo el panel; los asesores solo el modulo de llamados; cumplimiento solo gestiona videos."
         actions={
           <Button onClick={openCreate}>
             <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
@@ -214,9 +220,7 @@ export function AdminUsers() {
                 </td>
                 <td className="px-5 py-3 text-slate-600">{u.displayName}</td>
                 <td className="px-5 py-3">
-                  <Badge tone={u.role === "admin" ? "blue" : "slate"}>
-                    {u.role === "admin" ? "Administrador" : "Asesor"}
-                  </Badge>
+                  <Badge tone={ROLE_META[u.role].tone}>{ROLE_META[u.role].label}</Badge>
                 </td>
                 <td className="px-5 py-3">
                   {u.active ? <Badge tone="green">Activo</Badge> : <Badge tone="red">Inactivo</Badge>}
@@ -306,7 +310,7 @@ export function AdminUsers() {
 
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <span className="mb-2 block text-sm font-medium text-slate-600">Rol</span>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 sm:grid-cols-3">
             <RoleOption
               title="Administrador"
               description="Ve todos los modulos y la configuracion."
@@ -318,6 +322,12 @@ export function AdminUsers() {
               description="Solo el panel de llamados."
               selected={form.role === "cashier"}
               onClick={() => setForm({ ...form, role: "cashier" })}
+            />
+            <RoleOption
+              title="Cumplimiento"
+              description="Solo sube y elimina videos."
+              selected={form.role === "compliance"}
+              onClick={() => setForm({ ...form, role: "compliance" })}
             />
           </div>
           <div className="mt-3">

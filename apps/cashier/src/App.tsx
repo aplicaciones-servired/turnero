@@ -72,6 +72,7 @@ export default function App() {
   if (!user) return <Login />;
 
   const isAdmin = user.role === "admin";
+  const isCompliance = user.role === "compliance";
 
   return (
     <div className="flex min-h-full flex-col bg-slate-100">
@@ -83,7 +84,11 @@ export default function App() {
           <div className="leading-tight">
             <p className="text-base font-bold">Turnero</p>
             <p className="text-[11px] text-slate-400">
-              {isAdmin ? "Panel de administracion" : "Panel de llamados"}
+              {isAdmin
+                ? "Panel de administracion"
+                : isCompliance
+                  ? "Gestion de videos"
+                  : "Panel de llamados"}
             </p>
           </div>
         </div>
@@ -100,14 +105,16 @@ export default function App() {
           <div className="hidden text-right sm:block">
             <p className="font-medium text-slate-100">{user.displayName}</p>
             <p className="text-[11px] uppercase tracking-wide text-slate-400">
-              {isAdmin ? "Administrador" : "Asesor"}
+              {isAdmin ? "Administrador" : isCompliance ? "Cumplimiento" : "Asesor"}
             </p>
           </div>
           <span
             className={
               isAdmin
                 ? "flex h-9 w-9 items-center justify-center rounded-full bg-blue-500/20 text-xs font-bold text-blue-200 ring-1 ring-blue-400/40"
-                : "flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500/20 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/40"
+                : isCompliance
+                  ? "flex h-9 w-9 items-center justify-center rounded-full bg-amber-500/20 text-xs font-bold text-amber-200 ring-1 ring-amber-400/40"
+                  : "flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500/20 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/40"
             }
           >
             {(user.displayName || user.username).slice(0, 2).toUpperCase()}
@@ -144,7 +151,8 @@ export default function App() {
       )}
 
       <main className="flex-1">
-        {!isAdmin && <CallPanel />}
+        {isCompliance && <AdminVideos />}
+        {!isAdmin && !isCompliance && <CallPanel />}
         {isAdmin && tab === "call" && <CallPanel />}
         {isAdmin && tab === "turns" && <AdminTurns />}
         {isAdmin && tab === "reports" && <AdminReports />}

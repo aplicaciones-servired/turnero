@@ -25,7 +25,7 @@ mkdirSync(UPLOAD_TMP, { recursive: true });
 
 @Controller("media/videos")
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles("admin")
+@Roles("admin", "compliance")
 export class MediaController {
   constructor(
     private readonly media: MediaService,

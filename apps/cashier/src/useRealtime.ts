@@ -50,12 +50,17 @@ export function useRealtime(enabled = true) {
       usePresence.getState().setConnected(false);
     };
 
+    const updateVideos = () => {
+      void queryClient.invalidateQueries({ queryKey: ["media-videos"] });
+    };
+
     socket.on("connect", refreshAfterReconnect);
     socket.on("disconnect", markDisconnected);
     socket.on("connect_error", markDisconnected);
     socket.on("queue:updated", updateQueue);
     socket.on("turn:finished", removeFinishedTurn);
     socket.on("presence:updated", updatePresence);
+    socket.on("videos:updated", updateVideos);
 
     return () => {
       socket.off("connect", refreshAfterReconnect);
@@ -64,6 +69,7 @@ export function useRealtime(enabled = true) {
       socket.off("queue:updated", updateQueue);
       socket.off("turn:finished", removeFinishedTurn);
       socket.off("presence:updated", updatePresence);
+      socket.off("videos:updated", updateVideos);
       socket.disconnect();
       socketRef.current = null;
       usePresence.getState().reset();

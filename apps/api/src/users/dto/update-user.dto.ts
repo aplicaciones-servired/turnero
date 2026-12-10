@@ -19,7 +19,7 @@ export class UpdateUserDto {
   password?: string;
 
   @IsOptional()
-  @IsIn(["admin", "cashier"])
+  @IsIn(["admin", "cashier", "compliance"])
   role?: UserRole;
 
   @IsOptional()

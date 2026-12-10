@@ -1,4 +1,4 @@
-export type UserRole = "admin" | "cashier";
+export type UserRole = "admin" | "cashier" | "compliance";
 
 export type TurnStatus = "waiting" | "called" | "serving" | "finished" | "skipped";
 
