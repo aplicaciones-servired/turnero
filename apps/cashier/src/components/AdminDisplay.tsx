@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
+import type {
+  ScreenCommandType,
+  ScreenDiagnostics,
+  ScreenRemoteConfig,
+} from "@turnero/shared";
 import { api, API_URL, TOKEN_KEY } from "../api";
 
 type ApkState = "idle" | "building" | "ready" | "error";
@@ -17,6 +22,13 @@ type ApkStatus = {
   log: string[];
 };
 
+type CommandSummary = {
+  id: string;
+  type: ScreenCommandType;
+  createdAt: string;
+  acked: boolean;
+};
+
 type ScreenStatus = {
   screen: number;
   online: boolean;
@@ -25,6 +37,10 @@ type ScreenStatus = {
   source: string;
   version: string | null;
   ip: string | null;
+  diagnostics: ScreenDiagnostics | null;
+  config: ScreenRemoteConfig;
+  pendingCount: number;
+  lastCommand: CommandSummary | null;
 };
 
 type MonitorSnapshot = {
@@ -32,6 +48,27 @@ type MonitorSnapshot = {
   now: string;
   offlineAfterMs: number;
 };
+
+const COMMAND_LABELS: Record<ScreenCommandType, string> = {
+  reload: "Recargar pantalla",
+  clear_cache: "Limpiar caché",
+  restart_webview: "Reiniciar WebView",
+  set_videos: "Videos",
+  set_screen: "Cambiar pantalla",
+  set_url: "Cambiar URL",
+  open_overlay_settings: "Abrir permiso superposición",
+  open_battery_settings: "Abrir ajustes de batería",
+  open_home_settings: "Abrir app de inicio",
+  update_apk: "Enviar APK al TV",
+};
+
+function formatUptime(sec: number | null | undefined): string | null {
+  if (sec == null || !Number.isFinite(sec)) return null;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
 
 export function AdminDisplay() {
   const { data, refetch, isFetching } = useQuery<ApkStatus>({
@@ -53,6 +90,15 @@ export function AdminDisplay() {
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [cmdBusy, setCmdBusy] = useState<string | null>(null);
+  const [cmdFeedback, setCmdFeedback] = useState<{
+    screen: number;
+    tone: "ok" | "err";
+    text: string;
+  } | null>(null);
+  const [screenInputs, setScreenInputs] = useState<Record<number, string>>({});
+  const [urlInputs, setUrlInputs] = useState<Record<number, string>>({});
 
   useEffect(() => {
     if (data?.config && !loaded) {
@@ -128,11 +174,43 @@ export function AdminDisplay() {
     a.remove();
   };
 
+  const sendCommand = async (
+    screenNumber: number,
+    body: {
+      type: ScreenCommandType;
+      videosEnabled?: boolean;
+      targetScreen?: number;
+      targetUrl?: string;
+    }
+  ) => {
+    const key = `${screenNumber}:${body.type}`;
+    setCmdBusy(key);
+    setCmdFeedback(null);
+    try {
+      await api.post(`/monitor/screens/${screenNumber}/command`, body);
+      setCmdFeedback({
+        screen: screenNumber,
+        tone: "ok",
+        text: `Comando "${COMMAND_LABELS[body.type]}" enviado a la pantalla ${screenNumber}.`,
+      });
+      await monitor.refetch();
+    } catch (e) {
+      const msg = axios.isAxiosError<{ message?: string | string[] }>(e)
+        ? Array.isArray(e.response?.data?.message)
+          ? e.response?.data?.message.join(" ")
+          : String(e.response?.data?.message ?? "No se pudo enviar el comando.")
+        : "No se pudo enviar el comando.";
+      setCmdFeedback({ screen: screenNumber, tone: "err", text: msg });
+    } finally {
+      setCmdBusy(null);
+    }
+  };
+
   const state = data?.state ?? "idle";
   const building = state === "building";
   const expectedScreen = parseInt(data?.config.screen || "1", 10) || 1;
-  const monitorRows = [...(monitor.data?.screens ?? [])];
-  if (!monitorRows.some((screen) => screen.screen === expectedScreen)) {
+  const monitorRows: ScreenStatus[] = [...(monitor.data?.screens ?? [])];
+  if (!monitorRows.some((item) => item.screen === expectedScreen)) {
     monitorRows.push({
       screen: expectedScreen,
       online: false,
@@ -141,22 +219,28 @@ export function AdminDisplay() {
       source: "",
       version: null,
       ip: null,
+      diagnostics: null,
+      config: { videosEnabled: true, targetScreen: null, targetUrl: null },
+      pendingCount: 0,
+      lastCommand: null,
     });
   }
   monitorRows.sort((a, b) => a.screen - b.screen);
-  const onlineCount = monitorRows.filter((screen) => screen.online).length;
+  const onlineCount = monitorRows.filter((item) => item.online).length;
 
   return (
-    <div className="mx-auto max-w-3xl p-6">
+    <div className="mx-auto max-w-4xl p-6">
       <h2 className="text-lg font-semibold text-slate-800">Pantalla (APK)</h2>
       <p className="mt-1 text-sm text-slate-500">
         Genera una APK de la pantalla (navegador WebView) con la URL del display ya
-        configurada. El TV necesita internet para cargar la página.
+        configurada, revisa el diagnóstico en vivo y envía acciones remotas a cada TV.
       </p>
 
       <section className="mt-5 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-slate-800">Pantallas en vivo</h3>
+          <h3 className="text-sm font-semibold text-slate-800">
+            Pantallas en vivo y control remoto
+          </h3>
           <span className="text-xs text-slate-400">
             {monitor.data?.now
               ? `Actualizado ${new Date(monitor.data.now).toLocaleTimeString("es-CO")}`
@@ -172,40 +256,342 @@ export function AdminDisplay() {
             No se pudo consultar el monitoreo de pantallas.
           </p>
         )}
-        <div className="mt-3 grid gap-2 sm:grid-cols-2">
-          {monitorRows.map((screen) => (
-            <div
-              key={screen.screen}
-              className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-800">
-                  Pantalla {screen.screen}
-                </span>
-                <span
-                  className={`rounded-full px-2 py-0.5 font-semibold ${
-                    screen.online
-                      ? "bg-emerald-100 text-emerald-700"
-                      : "bg-red-100 text-red-700"
-                  }`}
-                >
-                  {screen.online ? "Online" : "Offline"}
-                </span>
+
+        <div className="mt-4 space-y-4">
+          {monitorRows.map((item) => {
+            const diag = item.diagnostics;
+            const isApk = item.source === "apk";
+            const uptime = formatUptime(diag?.uptimeSec);
+            const ramLow =
+              Boolean(diag?.lowMemory) ||
+              (diag?.ramFreeMb != null && diag.ramFreeMb < 180);
+            const videosOn = item.config.videosEnabled !== false;
+            const targetScreenVal =
+              screenInputs[item.screen] ??
+              String(item.config.targetScreen ?? item.screen);
+            const targetUrlVal =
+              urlInputs[item.screen] ??
+              item.config.targetUrl ??
+              diag?.currentUrl ??
+              "";
+
+            return (
+              <div
+                key={item.screen}
+                className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-900">
+                      Pantalla {item.screen}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-semibold ${
+                        item.online
+                          ? "bg-emerald-100 text-emerald-700"
+                          : "bg-red-100 text-red-700"
+                      }`}
+                    >
+                      {item.online ? "Online" : "Offline"}
+                    </span>
+                    {item.source && (
+                      <span className="rounded-full bg-slate-200 px-2 py-0.5 font-medium text-slate-700">
+                        {isApk ? "APK" : item.source.toUpperCase()}
+                        {item.version ? ` v${item.version}` : ""}
+                      </span>
+                    )}
+                    {uptime && (
+                      <span className="text-slate-500">· Activa {uptime}</span>
+                    )}
+                  </div>
+                  <div className="text-slate-500">
+                    {item.lastSeen
+                      ? `Última señal: ${new Date(item.lastSeen).toLocaleTimeString("es-CO")} (hace ${item.secondsAgo} s)`
+                      : "Sin señal registrada"}
+                    {item.ip ? ` · ${item.ip}` : ""}
+                  </div>
+                </div>
+
+                {diag && (
+                  <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700">
+                        {diag.deviceModel || "Dispositivo Android"}
+                        {diag.androidVersion
+                          ? ` · Android ${diag.androidVersion}`
+                          : ""}
+                        {diag.sdkInt ? ` (API ${diag.sdkInt})` : ""}
+                      </span>
+                      {diag.ramFreeMb != null && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-semibold ${
+                            ramLow
+                              ? "bg-red-100 text-red-700"
+                              : "bg-emerald-50 text-emerald-700"
+                          }`}
+                        >
+                          RAM libre: {diag.ramFreeMb}
+                          {diag.ramTotalMb ? ` / ${diag.ramTotalMb}` : ""} MB
+                          {diag.lowMemory ? " (Baja)" : ""}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <PermBadge
+                        label="Sobre otras apps"
+                        ok={diag.canDrawOverlays}
+                      />
+                      <PermBadge
+                        label="Batería sin restricción"
+                        ok={diag.ignoringBatteryOptimizations}
+                      />
+                      <PermBadge
+                        label="App de inicio"
+                        ok={diag.isDefaultHome}
+                        neutralIfFalse
+                      />
+                    </div>
+
+                    {diag.lastExitReason && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-900">
+                        <p className="font-semibold">
+                          Último cierre reportado: {diag.lastExitReason}
+                          {diag.lastExitRssMb
+                            ? ` · RAM usada: ${diag.lastExitRssMb} MB`
+                            : ""}
+                        </p>
+                        {(diag.lastExitDescription || diag.lastExitAt) && (
+                          <p className="mt-0.5 text-[11px] text-amber-800">
+                            {diag.lastExitDescription}
+                            {diag.lastExitDescription && diag.lastExitAt
+                              ? " · "
+                              : ""}
+                            {diag.lastExitAt
+                              ? new Date(diag.lastExitAt).toLocaleString("es-CO")
+                              : ""}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <CmdButton
+                    label="Recargar"
+                    busy={cmdBusy === `${item.screen}:reload`}
+                    disabled={cmdBusy !== null}
+                    onClick={() => sendCommand(item.screen, { type: "reload" })}
+                  />
+                  <CmdButton
+                    label="Limpiar caché"
+                    busy={cmdBusy === `${item.screen}:clear_cache`}
+                    disabled={cmdBusy !== null}
+                    onClick={() =>
+                      sendCommand(item.screen, { type: "clear_cache" })
+                    }
+                  />
+                  {isApk && (
+                    <CmdButton
+                      label="Reiniciar WebView"
+                      busy={cmdBusy === `${item.screen}:restart_webview`}
+                      disabled={cmdBusy !== null}
+                      onClick={() =>
+                        sendCommand(item.screen, { type: "restart_webview" })
+                      }
+                    />
+                  )}
+                  <button
+                    type="button"
+                    disabled={cmdBusy !== null}
+                    onClick={() =>
+                      sendCommand(item.screen, {
+                        type: "set_videos",
+                        videosEnabled: !videosOn,
+                      })
+                    }
+                    className={`rounded-lg border px-2.5 py-1.5 font-semibold transition disabled:opacity-50 ${
+                      videosOn
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                        : "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                    }`}
+                  >
+                    {cmdBusy === `${item.screen}:set_videos`
+                      ? "Aplicando..."
+                      : videosOn
+                        ? "Videos: Activos (clic para pausar)"
+                        : "Videos: Pausados (clic para activar)"}
+                  </button>
+                  {isApk && (
+                    <button
+                      type="button"
+                      disabled={cmdBusy !== null || !data?.fileName}
+                      onClick={() =>
+                        sendCommand(item.screen, { type: "update_apk" })
+                      }
+                      className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                      title={
+                        data?.fileName
+                          ? `Enviar ${data.fileName} al TV`
+                          : "Primero genera el APK abajo"
+                      }
+                    >
+                      {cmdBusy === `${item.screen}:update_apk`
+                        ? "Enviando APK..."
+                        : "Enviar APK al TV"}
+                    </button>
+                  )}
+                </div>
+
+                <details className="rounded-lg border border-slate-200 bg-white p-3">
+                  <summary className="cursor-pointer font-semibold text-slate-700">
+                    Ajustes remotos en el TV
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    {isApk && (
+                      <div className="flex flex-wrap gap-2">
+                        <CmdButton
+                          label='Abrir "Sobre otras apps"'
+                          busy={
+                            cmdBusy === `${item.screen}:open_overlay_settings`
+                          }
+                          disabled={cmdBusy !== null}
+                          onClick={() =>
+                            sendCommand(item.screen, {
+                              type: "open_overlay_settings",
+                            })
+                          }
+                        />
+                        <CmdButton
+                          label='Abrir "Batería"'
+                          busy={
+                            cmdBusy === `${item.screen}:open_battery_settings`
+                          }
+                          disabled={cmdBusy !== null}
+                          onClick={() =>
+                            sendCommand(item.screen, {
+                              type: "open_battery_settings",
+                            })
+                          }
+                        />
+                        <CmdButton
+                          label='Abrir "App de inicio"'
+                          busy={cmdBusy === `${item.screen}:open_home_settings`}
+                          disabled={cmdBusy !== null}
+                          onClick={() =>
+                            sendCommand(item.screen, {
+                              type: "open_home_settings",
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid gap-2 sm:grid-cols-[120px_auto_1fr_auto_auto] sm:items-center">
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        className="input py-1.5 text-xs"
+                        value={targetScreenVal}
+                        onChange={(e) =>
+                          setScreenInputs((prev) => ({
+                            ...prev,
+                            [item.screen]: e.target.value,
+                          }))
+                        }
+                        placeholder="Pantalla #"
+                      />
+                      <CmdButton
+                        label="Cambiar Nº"
+                        busy={cmdBusy === `${item.screen}:set_screen`}
+                        disabled={cmdBusy !== null}
+                        onClick={() => {
+                          const parsed = parseInt(targetScreenVal, 10);
+                          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 99) {
+                            setCmdFeedback({
+                              screen: item.screen,
+                              tone: "err",
+                              text: "Escribe un numero de pantalla valido (1..99).",
+                            });
+                            return;
+                          }
+                          void sendCommand(item.screen, {
+                            type: "set_screen",
+                            targetScreen: parsed,
+                          });
+                        }}
+                      />
+                      <input
+                        type="text"
+                        className="input py-1.5 text-xs"
+                        value={targetUrlVal}
+                        onChange={(e) =>
+                          setUrlInputs((prev) => ({
+                            ...prev,
+                            [item.screen]: e.target.value,
+                          }))
+                        }
+                        placeholder="https://turnero.../pantalla/"
+                      />
+                      <CmdButton
+                        label="Cambiar URL"
+                        busy={cmdBusy === `${item.screen}:set_url`}
+                        disabled={cmdBusy !== null}
+                        onClick={() =>
+                          sendCommand(item.screen, {
+                            type: "set_url",
+                            targetUrl: targetUrlVal.trim(),
+                          })
+                        }
+                      />
+                      <CmdButton
+                        label="URL por defecto"
+                        busy={false}
+                        disabled={cmdBusy !== null}
+                        onClick={() =>
+                          sendCommand(item.screen, {
+                            type: "set_url",
+                            targetUrl: "",
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                </details>
+
+                {item.lastCommand && (
+                  <p className="text-[11px] text-slate-500">
+                    Último comando:{" "}
+                    <strong>{COMMAND_LABELS[item.lastCommand.type]}</strong> ·{" "}
+                    <span
+                      className={
+                        item.lastCommand.acked
+                          ? "font-semibold text-emerald-700"
+                          : "font-semibold text-amber-700"
+                      }
+                    >
+                      {item.lastCommand.acked ? "Ejecutado" : "Pendiente"}
+                    </span>{" "}
+                    ({new Date(item.lastCommand.createdAt).toLocaleTimeString("es-CO")})
+                  </p>
+                )}
+
+                {cmdFeedback && cmdFeedback.screen === item.screen && (
+                  <p
+                    className={`rounded-lg px-2.5 py-1.5 font-medium ${
+                      cmdFeedback.tone === "ok"
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-red-50 text-red-700"
+                    }`}
+                  >
+                    {cmdFeedback.text}
+                  </p>
+                )}
               </div>
-              <p className="mt-1">
-                {screen.lastSeen
-                  ? `Última señal: ${new Date(screen.lastSeen).toLocaleTimeString("es-CO")} (hace ${screen.secondsAgo} s)`
-                  : "Sin señal registrada"}
-              </p>
-              {screen.source && (
-                <p className="text-slate-400">
-                  {screen.source}
-                  {screen.version ? ` · ${screen.version}` : ""}
-                  {screen.ip ? ` · ${screen.ip}` : ""}
-                </p>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -319,6 +705,51 @@ export function AdminDisplay() {
         </div>
       </section>
     </div>
+  );
+}
+
+function CmdButton({
+  label,
+  busy,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  busy: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+    >
+      {busy ? "Enviando..." : label}
+    </button>
+  );
+}
+
+function PermBadge({
+  label,
+  ok,
+  neutralIfFalse = false,
+}: {
+  label: string;
+  ok: boolean | null | undefined;
+  neutralIfFalse?: boolean;
+}) {
+  if (ok == null) return null;
+  const cls = ok
+    ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+    : neutralIfFalse
+      ? "bg-slate-100 text-slate-600 ring-slate-200"
+      : "bg-red-50 text-red-700 ring-red-200";
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${cls}`}>
+      {label}: {ok ? "Sí" : neutralIfFalse ? "No" : "Falta"}
+    </span>
   );
 }
 

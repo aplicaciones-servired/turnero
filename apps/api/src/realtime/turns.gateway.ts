@@ -13,6 +13,7 @@ import type {
   ClientToServerEvents,
   PresenceSnapshot,
   PresenceUser,
+  ScreenRemoteCommand,
   ServerToClientEvents,
   SnapshotDTO,
   TurnDTO,
@@ -154,5 +155,9 @@ export class TurnsGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   emitVideosUpdated() {
     this.server.emit("videos:updated");
+  }
+
+  emitScreenCommand(command: ScreenRemoteCommand) {
+    this.server.emit("screen:command", command);
   }
 }

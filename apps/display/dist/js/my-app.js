@@ -41,6 +41,9 @@ var videoActualSrc = '';
 var videoErrorTimer = null;
 var intervaloConteo = null;
 var audioWebActual = null;
+var videosHabilitados = true;
+var comandosEjecutados = {};
+var ackPendientes = [];
 //
 function iniciar() {
     //
@@ -98,6 +101,20 @@ function iniciar() {
         visualizador = parseInt(localStorage.visualizador, 10) || defaultScreen;
     }
     //
+    if (localStorage.turneroVideosEnabled === '0') {
+        videosHabilitados = false;
+    }
+    if (window.AndroidTV && typeof window.AndroidTV.getDiagnostics === 'function') {
+        try {
+            var dInit = JSON.parse(window.AndroidTV.getDiagnostics());
+            if (typeof dInit.videosEnabled === 'boolean') {
+                videosHabilitados = dInit.videosEnabled;
+            }
+        } catch (e) {
+        }
+    }
+    aplicarEstadoVideos(videosHabilitados);
+    //
     iniciarHeartbeat();
     traerIpVisualizador();
     cargarListaVisualizadores(2);
@@ -114,15 +131,209 @@ function iniciarHeartbeat() {
 }
 
 function enviarHeartbeat() {
-    var payload = { screen: visualizador, source: 'web' };
+    var payload = { screen: visualizador, source: 'web', videosEnabled: Boolean(videosHabilitados) };
     if (CFG.version) {
         payload.version = String(CFG.version);
+    }
+    if (window.AndroidTV && typeof window.AndroidTV.getDiagnostics === 'function') {
+        try {
+            var diag = JSON.parse(window.AndroidTV.getDiagnostics());
+            payload.source = 'apk';
+            if (diag.versionName) {
+                payload.version = String(diag.versionName);
+            }
+            var numKeys = ['versionCode', 'sdkInt', 'ramFreeMb', 'ramTotalMb', 'uptimeSec', 'lastExitRssMb'];
+            for (var i = 0; i < numKeys.length; i++) {
+                var nk = numKeys[i];
+                if (typeof diag[nk] === 'number' && isFinite(diag[nk])) {
+                    payload[nk] = Math.max(0, Math.round(diag[nk]));
+                }
+            }
+            var strKeys = ['androidVersion', 'deviceModel', 'lastExitReason', 'lastExitDescription', 'lastExitAt', 'currentUrl'];
+            for (var j = 0; j < strKeys.length; j++) {
+                var sk = strKeys[j];
+                if (typeof diag[sk] === 'string' && diag[sk]) {
+                    payload[sk] = diag[sk];
+                }
+            }
+            var boolKeys = ['lowMemory', 'canDrawOverlays', 'ignoringBatteryOptimizations', 'isDefaultHome'];
+            for (var k = 0; k < boolKeys.length; k++) {
+                var bk = boolKeys[k];
+                if (typeof diag[bk] === 'boolean') {
+                    payload[bk] = diag[bk];
+                }
+            }
+        } catch (e) {
+        }
+    }
+    if (!payload.currentUrl && typeof location !== 'undefined' && location.href) {
+        payload.currentUrl = String(location.href).slice(0, 300);
+    }
+    var enviadosAck = ackPendientes.slice();
+    if (enviadosAck.length > 0) {
+        payload.ackIds = enviadosAck;
     }
     fetch(apiBase + '/monitor/heartbeat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
+    }).then(function (res) {
+        return res.ok ? res.json() : null;
+    }).then(function (data) {
+        if (enviadosAck.length > 0) {
+            ackPendientes = ackPendientes.filter(function (id) {
+                return enviadosAck.indexOf(id) === -1;
+            });
+        }
+        if (!data) return;
+        if (data.config && typeof data.config.videosEnabled === 'boolean') {
+            aplicarEstadoVideos(data.config.videosEnabled);
+        }
+        if (Array.isArray(data.commands)) {
+            for (var m = 0; m < data.commands.length; m++) {
+                ejecutarComandoRemoto(data.commands[m]);
+            }
+        }
     }).catch(function () {});
+}
+
+function aplicarEstadoVideos(habilitado) {
+    var next = habilitado !== false;
+    var cambio = (next !== videosHabilitados);
+    videosHabilitados = next;
+    try {
+        localStorage.turneroVideosEnabled = next ? '1' : '0';
+    } catch (e) {
+    }
+    if (window.AndroidTV && typeof window.AndroidTV.setVideosEnabled === 'function') {
+        try {
+            window.AndroidTV.setVideosEnabled(next);
+        } catch (e) {
+        }
+    }
+    var videoR = document.getElementById("video");
+    if (!next) {
+        if (videoErrorTimer) {
+            clearTimeout(videoErrorTimer);
+            videoErrorTimer = null;
+        }
+        videoActualSrc = '';
+        if (videoR) {
+            try {
+                videoR.pause();
+                videoR.removeAttribute("src");
+                videoR.load();
+                videoR.style.visibility = 'hidden';
+            } catch (e) {
+            }
+        }
+    } else {
+        if (videoR) {
+            videoR.style.visibility = '';
+        }
+        if (cambio && visualizador > 0) {
+            cargarVideos(true);
+        }
+    }
+}
+
+function ejecutarComandoRemoto(cmd) {
+    if (!cmd || !cmd.id || !cmd.type) return;
+    if (comandosEjecutados[cmd.id]) return;
+    comandosEjecutados[cmd.id] = true;
+    ackPendientes.push(cmd.id);
+    enviarHeartbeat();
+
+    var nativeTv = window.AndroidTV;
+    switch (cmd.type) {
+        case 'reload':
+            setTimeout(function () {
+                if (nativeTv && typeof nativeTv.reload === 'function') {
+                    nativeTv.reload();
+                } else {
+                    location.reload();
+                }
+            }, 350);
+            break;
+        case 'clear_cache':
+            setTimeout(function () {
+                if (nativeTv && typeof nativeTv.clearCacheAndReload === 'function') {
+                    nativeTv.clearCacheAndReload();
+                } else {
+                    location.reload();
+                }
+            }, 350);
+            break;
+        case 'restart_webview':
+            setTimeout(function () {
+                if (nativeTv && typeof nativeTv.restartWebView === 'function') {
+                    nativeTv.restartWebView();
+                } else {
+                    location.reload();
+                }
+            }, 350);
+            break;
+        case 'set_videos':
+            aplicarEstadoVideos(!(cmd.payload && cmd.payload.videosEnabled === false));
+            break;
+        case 'set_screen': {
+            var n = cmd.payload && parseInt(cmd.payload.screen, 10);
+            if (n > 0) {
+                setTimeout(function () {
+                    if (nativeTv && typeof nativeTv.setRemoteTarget === 'function') {
+                        nativeTv.setRemoteTarget(null, n);
+                    } else {
+                        visualizadorSeleccionado(n);
+                    }
+                }, 350);
+            }
+            break;
+        }
+        case 'set_url': {
+            var u = (cmd.payload && typeof cmd.payload.url === 'string') ? cmd.payload.url.trim() : '';
+            setTimeout(function () {
+                if (nativeTv && typeof nativeTv.setRemoteTarget === 'function') {
+                    nativeTv.setRemoteTarget(u, 0);
+                } else if (u) {
+                    location.href = u;
+                }
+            }, 350);
+            break;
+        }
+        case 'open_overlay_settings':
+            if (nativeTv && typeof nativeTv.openOverlaySettings === 'function') {
+                nativeTv.openOverlaySettings();
+            }
+            break;
+        case 'open_battery_settings':
+            if (nativeTv && typeof nativeTv.openBatterySettings === 'function') {
+                nativeTv.openBatterySettings();
+            }
+            break;
+        case 'open_home_settings':
+            if (nativeTv && typeof nativeTv.openHomeSettings === 'function') {
+                nativeTv.openHomeSettings();
+            }
+            break;
+        case 'update_apk': {
+            var dl = cmd.payload && cmd.payload.downloadUrl;
+            if (dl && nativeTv && typeof nativeTv.installApkFromUrl === 'function') {
+                var root = apiBase.replace(/\/api\/?$/, '');
+                if (!/^https?:\/\//i.test(dl)) {
+                    if (!root) {
+                        root = (typeof location !== 'undefined' && location.origin) ? location.origin : '';
+                    } else if (!/^https?:\/\//i.test(root)) {
+                        root = ((typeof location !== 'undefined' && location.origin) ? location.origin : '') + root;
+                    }
+                    dl = root + (dl.charAt(0) === '/' ? dl : '/' + dl);
+                }
+                nativeTv.installApkFromUrl(dl);
+            }
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 function actualizarFecha() {
@@ -293,6 +504,12 @@ function iniciarSocket() {
             videoFallback = false;
         }
         cargarVideos(false);
+    });
+    //
+    socket.on('screen:command', function (cmd) {
+        if (cmd && Number(cmd.screen) === Number(visualizador)) {
+            ejecutarComandoRemoto(cmd);
+        }
     });
 }
 
@@ -550,6 +767,9 @@ function animarConteo() {
 
 //
 function cargarVideos(reproducirSiguiente) {
+    if (!videosHabilitados) {
+        return;
+    }
     //
     app.request.post(urlServer + '?accion=cargarVideos&visualizador=' + visualizador,
         function (rsp) {
@@ -583,6 +803,9 @@ function cargarVideos(reproducirSiguiente) {
 
 //
 function actualizarVideos() {
+    if (!videosHabilitados) {
+        return;
+    }
     if (videoErrorTimer) {
         clearTimeout(videoErrorTimer);
         videoErrorTimer = null;

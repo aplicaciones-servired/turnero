@@ -101,6 +101,58 @@ export interface PresenceSnapshot {
   updatedAt: string;
 }
 
+export type ScreenCommandType =
+  | "reload"
+  | "clear_cache"
+  | "restart_webview"
+  | "set_videos"
+  | "set_screen"
+  | "set_url"
+  | "open_overlay_settings"
+  | "open_battery_settings"
+  | "open_home_settings"
+  | "update_apk";
+
+export interface ScreenRemoteCommand {
+  id: string;
+  screen: number;
+  type: ScreenCommandType;
+  payload?: {
+    videosEnabled?: boolean;
+    screen?: number;
+    url?: string;
+    downloadUrl?: string;
+    version?: string;
+  };
+  createdAt: string;
+}
+
+export interface ScreenDiagnostics {
+  versionCode?: number | null;
+  androidVersion?: string | null;
+  sdkInt?: number | null;
+  deviceModel?: string | null;
+  ramFreeMb?: number | null;
+  ramTotalMb?: number | null;
+  lowMemory?: boolean | null;
+  canDrawOverlays?: boolean | null;
+  ignoringBatteryOptimizations?: boolean | null;
+  isDefaultHome?: boolean | null;
+  uptimeSec?: number | null;
+  lastExitReason?: string | null;
+  lastExitDescription?: string | null;
+  lastExitAt?: string | null;
+  lastExitRssMb?: number | null;
+  videosEnabled?: boolean | null;
+  currentUrl?: string | null;
+}
+
+export interface ScreenRemoteConfig {
+  videosEnabled: boolean;
+  targetScreen: number | null;
+  targetUrl: string | null;
+}
+
 /** Mapa de eventos emitidos del servidor -> cliente */
 export interface ServerToClientEvents {
   "turn:created": (turn: TurnDTO) => void;
@@ -110,6 +162,7 @@ export interface ServerToClientEvents {
   "queue:updated": (snapshot: SnapshotDTO) => void;
   "presence:updated": (snapshot: PresenceSnapshot) => void;
   "videos:updated": () => void;
+  "screen:command": (command: ScreenRemoteCommand) => void;
 }
 
 /** Mapa de eventos emitidos del cliente -> servidor */

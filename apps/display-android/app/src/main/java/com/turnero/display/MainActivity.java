@@ -2,23 +2,31 @@ package com.turnero.display;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlarmManager;
+import android.app.ApplicationExitInfo;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.ToneGenerator;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.view.View;
@@ -34,10 +42,20 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStreamWriter;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
 public class MainActivity extends Activity {
 
@@ -62,6 +80,14 @@ public class MainActivity extends Activity {
     private static final int ALARMA_ID = 7102;
     private static final int NOTIFICACION_RECUPERACION_ID = 7104;
     private static final String ARCHIVO_LATIDO = "turnero_latido.txt";
+    private static final String PREFS_REMOTO = "turnero_remote";
+    private static final String KEY_OVERRIDE_URL = "override_url";
+    private static final String KEY_OVERRIDE_SCREEN = "override_screen";
+    private static final String KEY_VIDEOS_ENABLED = "videos_enabled";
+    private static final String KEY_LAST_EXIT_REASON = "last_exit_reason";
+    private static final String KEY_LAST_EXIT_DESC = "last_exit_desc";
+    private static final String KEY_LAST_EXIT_AT = "last_exit_at";
+    private static final long PROCESO_INICIO_ELAPSED = SystemClock.elapsedRealtime();
 
     private static volatile boolean crashHandlerInstalado = false;
 
@@ -188,6 +214,7 @@ public class MainActivity extends Activity {
         // Puente: la pagina usa el TTS nativo de Android en vez del Web Speech
         // API, que Android TV no trae. Esto ademas no requiere un toque previo.
         webView.addJavascriptInterface(new PuenteAndroid(), "AndroidTTS");
+        webView.addJavascriptInterface(new PuenteControl(), "AndroidTV");
 
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
@@ -227,6 +254,11 @@ public class MainActivity extends Activity {
                 // Sin esto, Android cierra toda la aplicacion cuando el motor del
                 // WebView se queda sin memoria. En un TV box pasa tras varias horas
                 // de video; la pantalla debe recuperarse sola.
+                String msg = "Motor WebView cerrado";
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null) {
+                    msg = detail.didCrash() ? "WebView crash" : "WebView cerrado por sistema (RAM)";
+                }
+                registrarSalidaLocal(MainActivity.this, "WEBVIEW_RENDER_GONE", msg, false);
                 recuperarPantalla();
                 return true;
             }
@@ -244,6 +276,8 @@ public class MainActivity extends Activity {
             @Override
             public void uncaughtException(Thread thread, Throwable ex) {
                 try {
+                    String detalle = ex == null ? "Excepcion Java" : (ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                    registrarSalidaLocal(appCtx, "CRASH_JAVA", detalle, true);
                     programarReapertura(appCtx, ALARMA_CRASH_MS);
                     new File(appCtx.getFilesDir(), ARCHIVO_LATIDO).delete();
                 } catch (Throwable ignored) {
@@ -582,18 +616,415 @@ public class MainActivity extends Activity {
         }
     }
 
+    // --------------------------------------------------------- Control remoto
+
+    private static void registrarSalidaLocal(Context ctx, String reason, String description, boolean sync) {
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_REMOTO, MODE_PRIVATE);
+            String desc = description == null ? "" : description;
+            if (desc.length() > 280) {
+                desc = desc.substring(0, 280);
+            }
+            SharedPreferences.Editor editor = prefs.edit()
+                    .putString(KEY_LAST_EXIT_REASON, reason)
+                    .putString(KEY_LAST_EXIT_DESC, desc)
+                    .putString(KEY_LAST_EXIT_AT, formatearIso(System.currentTimeMillis()));
+            if (sync) {
+                editor.commit();
+            } else {
+                editor.apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String formatearIso(long millis) {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(new Date(millis));
+    }
+
+    private static String nombreRazonSalida(int reason) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return "DESCONOCIDA";
+        }
+        switch (reason) {
+            case ApplicationExitInfo.REASON_EXIT_SELF: return "EXIT_SELF";
+            case ApplicationExitInfo.REASON_SIGNALED: return "SIGNALED";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "LOW_MEMORY (sin RAM)";
+            case ApplicationExitInfo.REASON_CRASH: return "CRASH_JAVA";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "CRASH_NATIVO";
+            case ApplicationExitInfo.REASON_ANR: return "ANR (bloqueo)";
+            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "ERROR_INICIO";
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE: return "CAMBIO_PERMISOS";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "EXCESO_RECURSOS";
+            case ApplicationExitInfo.REASON_USER_REQUESTED: return "CIERRE_USUARIO";
+            case ApplicationExitInfo.REASON_USER_STOPPED: return "DETENIDA_USUARIO";
+            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "DEPENDENCIA_CERRADA";
+            case ApplicationExitInfo.REASON_OTHER: return "SISTEMA_OTRO";
+            default: return "RAZON_" + reason;
+        }
+    }
+
+    /** Puente expuesto a JavaScript como window.AndroidTV para diagnostico y control remoto. */
+    public class PuenteControl {
+
+        @JavascriptInterface
+        public String getDiagnostics() {
+            JSONObject json = new JSONObject();
+            try {
+                SharedPreferences prefs = getSharedPreferences(PREFS_REMOTO, MODE_PRIVATE);
+
+                try {
+                    PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                    json.put("versionName", pi.versionName != null ? pi.versionName : "1.0.4");
+                    int code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                            ? (int) pi.getLongVersionCode()
+                            : pi.versionCode;
+                    json.put("versionCode", code);
+                } catch (Throwable ignored) {
+                }
+
+                json.put("androidVersion", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "");
+                json.put("sdkInt", Build.VERSION.SDK_INT);
+                String model = ((Build.MANUFACTURER != null ? Build.MANUFACTURER : "") + " "
+                        + (Build.MODEL != null ? Build.MODEL : "")).trim();
+                json.put("deviceModel", model);
+                json.put("uptimeSec", Math.max(0L, (SystemClock.elapsedRealtime() - PROCESO_INICIO_ELAPSED) / 1000L));
+                json.put("videosEnabled", prefs.getBoolean(KEY_VIDEOS_ENABLED, true));
+                if (targetUrl != null) {
+                    json.put("currentUrl", targetUrl);
+                }
+
+                ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(mi);
+                    json.put("ramFreeMb", Math.round(mi.availMem / (1024.0 * 1024.0)));
+                    json.put("ramTotalMb", Math.round(mi.totalMem / (1024.0 * 1024.0)));
+                    json.put("lowMemory", mi.lowMemory);
+                }
+
+                boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                        || Settings.canDrawOverlays(MainActivity.this);
+                json.put("canDrawOverlays", canOverlay);
+
+                boolean ignoringBattery = true;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    ignoringBattery = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+                }
+                json.put("ignoringBatteryOptimizations", ignoringBattery);
+
+                boolean isDefaultHome = false;
+                try {
+                    Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+                    homeIntent.addCategory(Intent.CATEGORY_HOME);
+                    ResolveInfo res = getPackageManager().resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                    isDefaultHome = res != null && res.activityInfo != null
+                            && getPackageName().equals(res.activityInfo.packageName);
+                } catch (Throwable ignored) {
+                }
+                json.put("isDefaultHome", isDefaultHome);
+
+                boolean exitFound = false;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && am != null) {
+                    try {
+                        List<ApplicationExitInfo> reasons = am.getHistoricalProcessExitReasons(getPackageName(), 0, 5);
+                        if (reasons != null) {
+                            int myPid = android.os.Process.myPid();
+                            for (ApplicationExitInfo info : reasons) {
+                                if (info.getPid() != myPid) {
+                                    json.put("lastExitReason", nombreRazonSalida(info.getReason()));
+                                    String desc = info.getDescription();
+                                    if (desc != null && !desc.trim().isEmpty()) {
+                                        json.put("lastExitDescription", desc.trim());
+                                    }
+                                    if (info.getTimestamp() > 0) {
+                                        json.put("lastExitAt", formatearIso(info.getTimestamp()));
+                                    }
+                                    if (info.getRss() > 0) {
+                                        json.put("lastExitRssMb", Math.round(info.getRss() / 1024.0));
+                                    }
+                                    exitFound = true;
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                if (!exitFound) {
+                    String localReason = prefs.getString(KEY_LAST_EXIT_REASON, null);
+                    if (localReason != null && !localReason.isEmpty()) {
+                        json.put("lastExitReason", localReason);
+                        json.put("lastExitDescription", prefs.getString(KEY_LAST_EXIT_DESC, ""));
+                        json.put("lastExitAt", prefs.getString(KEY_LAST_EXIT_AT, ""));
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return json.toString();
+        }
+
+        @JavascriptInterface
+        public void reload() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    cargar();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearCacheAndReload() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    if (webView != null) {
+                        try { webView.clearCache(true); } catch (Exception ignored) { }
+                    }
+                    cargar();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void restartWebView() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    recuperarPantalla();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setVideosEnabled(final boolean enabled) {
+            try {
+                getSharedPreferences(PREFS_REMOTO, MODE_PRIVATE)
+                        .edit()
+                        .putBoolean(KEY_VIDEOS_ENABLED, enabled)
+                        .apply();
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void setRemoteTarget(final String url, final int screen) {
+            try {
+                SharedPreferences.Editor editor = getSharedPreferences(PREFS_REMOTO, MODE_PRIVATE).edit();
+                if (url != null) {
+                    String trimmed = url.trim();
+                    if (trimmed.isEmpty()) {
+                        editor.remove(KEY_OVERRIDE_URL);
+                    } else {
+                        editor.putString(KEY_OVERRIDE_URL, trimmed);
+                    }
+                }
+                if (screen > 0) {
+                    editor.putInt(KEY_OVERRIDE_SCREEN, screen);
+                }
+                editor.apply();
+            } catch (Throwable ignored) {
+            }
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    targetUrl = construirUrl();
+                    cargar();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openOverlaySettings() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + getPackageName()));
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(i);
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    abrirDetallesApp();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openBatterySettings() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:" + getPackageName()));
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(i);
+                            return;
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(i);
+                            return;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    abrirDetallesApp();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openHomeSettings() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(Settings.ACTION_HOME_SETTINGS);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                        return;
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        Intent i = new Intent(Settings.ACTION_SETTINGS);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void installApkFromUrl(final String rawUrl) {
+            if (rawUrl == null || rawUrl.trim().isEmpty()) {
+                return;
+            }
+            final String urlStr = rawUrl.trim();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    HttpURLConnection conn = null;
+                    File tmp = new File(getCacheDir(), "update.apk.tmp");
+                    File dst = new File(getCacheDir(), "update.apk");
+                    try {
+                        URL url = new URL(urlStr);
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setConnectTimeout(30000);
+                        conn.setReadTimeout(120000);
+                        conn.setInstanceFollowRedirects(true);
+                        if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                            return;
+                        }
+                        InputStream in = new BufferedInputStream(conn.getInputStream());
+                        FileOutputStream out = new FileOutputStream(tmp, false);
+                        byte[] buf = new byte[16384];
+                        int read;
+                        long total = 0;
+                        int b0 = -1;
+                        int b1 = -1;
+                        try {
+                            while ((read = in.read(buf)) != -1) {
+                                if (total == 0 && read >= 2) {
+                                    b0 = buf[0] & 0xFF;
+                                    b1 = buf[1] & 0xFF;
+                                }
+                                out.write(buf, 0, read);
+                                total += read;
+                            }
+                            out.flush();
+                        } finally {
+                            try { out.close(); } catch (Exception ignored) { }
+                            try { in.close(); } catch (Exception ignored) { }
+                        }
+                        // Validar que sea un ZIP/APK real (> 50 KB y firma PK).
+                        if (total < 50L * 1024L || b0 != 0x50 || b1 != 0x4B) {
+                            tmp.delete();
+                            return;
+                        }
+                        if (dst.exists()) {
+                            dst.delete();
+                        }
+                        if (!tmp.renameTo(dst)) {
+                            tmp.delete();
+                            return;
+                        }
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                lanzarInstaladorApk();
+                            }
+                        });
+                    } catch (Throwable ignored) {
+                        tmp.delete();
+                    } finally {
+                        if (conn != null) {
+                            try { conn.disconnect(); } catch (Throwable ignored) { }
+                        }
+                    }
+                }
+            }, "TurneroApkUpdate").start();
+        }
+    }
+
+    private void abrirDetallesApp() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void lanzarInstaladorApk() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !getPackageManager().canRequestPackageInstalls()) {
+                Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(perm);
+                return;
+            }
+            Uri apkUri = Uri.parse("content://" + getPackageName() + ".apkprovider/update.apk");
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(install);
+        } catch (Throwable ignored) {
+        }
+    }
+
     // ----------------------------------------------------------------- Web
 
     /** Arma la URL final, agregando el id de pantalla si no viene en la URL. */
     private String construirUrl() {
-        String url = getString(R.string.display_url);
+        SharedPreferences prefs = getSharedPreferences(PREFS_REMOTO, MODE_PRIVATE);
+        String overrideUrl = prefs.getString(KEY_OVERRIDE_URL, null);
+        int overrideScreen = prefs.getInt(KEY_OVERRIDE_SCREEN, 0);
+
+        String url = (overrideUrl != null && !overrideUrl.trim().isEmpty())
+                ? overrideUrl.trim()
+                : getString(R.string.display_url);
         if (url == null || url.trim().isEmpty() || url.contains("__DISPLAY_URL__")) {
             return null;
         }
         url = url.trim();
-        String screenId = getString(R.string.screen_id);
-        if (screenId != null && !screenId.trim().isEmpty() && !url.contains("screen=")) {
-            url = url + (url.contains("?") ? "&" : "?") + "screen=" + screenId.trim();
+        String screenId = overrideScreen > 0
+                ? String.valueOf(overrideScreen)
+                : getString(R.string.screen_id);
+        if (screenId != null && !screenId.trim().isEmpty()) {
+            String cleanId = screenId.trim();
+            if (overrideScreen > 0 && url.matches(".*[?&]screen=\\d+.*")) {
+                url = url.replaceAll("([?&]screen=)\\d+", "$1" + cleanId);
+            } else if (!url.contains("screen=")) {
+                url = url + (url.contains("?") ? "&" : "?") + "screen=" + cleanId;
+            }
         }
         return url;
     }
