@@ -60,6 +60,8 @@ const COMMAND_LABELS: Record<ScreenCommandType, string> = {
   open_battery_settings: "Abrir ajustes de batería",
   open_home_settings: "Abrir app de inicio",
   update_apk: "Enviar APK al TV",
+  exit_kiosk: "Salir de Modo Kiosco",
+  enter_kiosk: "Activar Modo Kiosco",
 };
 
 function formatUptime(sec: number | null | undefined): string | null {
@@ -351,6 +353,22 @@ export function AdminDisplay() {
                         ok={diag.isDefaultHome}
                         neutralIfFalse
                       />
+                      <PermBadge
+                        label="Modo Kiosco (Device Owner)"
+                        ok={diag.isDeviceOwner}
+                        neutralIfFalse
+                      />
+                      {diag.isDeviceOwner && diag.inLockTaskMode != null && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
+                            diag.inLockTaskMode
+                              ? "bg-blue-50 text-blue-700 ring-blue-200"
+                              : "bg-amber-50 text-amber-700 ring-amber-200"
+                          }`}
+                        >
+                          Lock Task: {diag.inLockTaskMode ? "Activo" : "Pausado"}
+                        </span>
+                      )}
                     </div>
 
                     {diag.lastExitReason && (
@@ -439,7 +457,9 @@ export function AdminDisplay() {
                     >
                       {cmdBusy === `${item.screen}:update_apk`
                         ? "Enviando APK..."
-                        : "Enviar APK al TV"}
+                        : diag?.isDeviceOwner
+                          ? "Actualizar APK (silencioso)"
+                          : "Enviar APK al TV"}
                     </button>
                   )}
                 </div>
@@ -485,6 +505,27 @@ export function AdminDisplay() {
                             })
                           }
                         />
+                        {diag?.isDeviceOwner && (
+                          <CmdButton
+                            label={
+                              diag.inLockTaskMode
+                                ? "Pausar Modo Kiosco"
+                                : "Activar Modo Kiosco"
+                            }
+                            busy={
+                              cmdBusy === `${item.screen}:exit_kiosk` ||
+                              cmdBusy === `${item.screen}:enter_kiosk`
+                            }
+                            disabled={cmdBusy !== null}
+                            onClick={() =>
+                              sendCommand(item.screen, {
+                                type: diag.inLockTaskMode
+                                  ? "exit_kiosk"
+                                  : "enter_kiosk",
+                              })
+                            }
+                          />
+                        )}
                       </div>
                     )}
 
@@ -702,6 +743,31 @@ export function AdminDisplay() {
               desactiva el protector de pantalla (o elige Turnero como app de inicio).
             </li>
           </ol>
+          <details className="mt-3 rounded-lg border border-amber-300 bg-white/80 p-3">
+            <summary className="cursor-pointer font-semibold text-amber-900">
+              Activar Modo Kiosco e instalación silenciosa en TV Box (una sola vez)
+            </summary>
+            <div className="mt-2 space-y-2 text-[11px] text-slate-700">
+              <p>
+                Con <strong>Device Owner</strong>, la app queda bloqueada en pantalla
+                completa (no se sale al menú) y las actualizaciones desde{" "}
+                <em>&quot;Actualizar APK (silencioso)&quot;</em> se instalan solas sin
+                tocar el control. El TV Box no debe tener una cuenta Google iniciada al
+                ejecutar este paso.
+              </p>
+              <pre className="overflow-x-auto rounded bg-slate-900 p-2.5 font-mono text-[11px] text-slate-100">
+{`adb connect <IP_TV_BOX>:5555
+adb install -r turnero.apk
+adb shell dpm set-device-owner com.turnero.display/.KioskAdminReceiver
+adb shell appops set com.turnero.display SYSTEM_ALERT_WINDOW allow
+adb shell dumpsys deviceidle whitelist +com.turnero.display`}
+              </pre>
+              <p className="text-slate-600">
+                Si necesitas salir localmente sin Wi-Fi, presiona <strong>7 veces</strong>{" "}
+                rápidas el botón <em>Atrás</em> del control para pausar el Modo Kiosco.
+              </p>
+            </div>
+          </details>
         </div>
       </section>
     </div>

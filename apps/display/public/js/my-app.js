@@ -156,7 +156,7 @@ function enviarHeartbeat() {
                     payload[sk] = diag[sk];
                 }
             }
-            var boolKeys = ['lowMemory', 'canDrawOverlays', 'ignoringBatteryOptimizations', 'isDefaultHome'];
+            var boolKeys = ['lowMemory', 'canDrawOverlays', 'ignoringBatteryOptimizations', 'isDefaultHome', 'isDeviceOwner', 'inLockTaskMode'];
             for (var k = 0; k < boolKeys.length; k++) {
                 var bk = boolKeys[k];
                 if (typeof diag[bk] === 'boolean') {
@@ -313,6 +313,16 @@ function ejecutarComandoRemoto(cmd) {
         case 'open_home_settings':
             if (nativeTv && typeof nativeTv.openHomeSettings === 'function') {
                 nativeTv.openHomeSettings();
+            }
+            break;
+        case 'exit_kiosk':
+            if (nativeTv && typeof nativeTv.exitKioskMode === 'function') {
+                nativeTv.exitKioskMode();
+            }
+            break;
+        case 'enter_kiosk':
+            if (nativeTv && typeof nativeTv.enterKioskMode === 'function') {
+                nativeTv.enterKioskMode();
             }
             break;
         case 'update_apk': {

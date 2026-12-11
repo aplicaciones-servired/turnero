@@ -315,6 +315,8 @@ export class MonitorService {
       ignoringBatteryOptimizations:
         dto.ignoringBatteryOptimizations ?? prev?.ignoringBatteryOptimizations ?? null,
       isDefaultHome: dto.isDefaultHome ?? prev?.isDefaultHome ?? null,
+      isDeviceOwner: dto.isDeviceOwner ?? prev?.isDeviceOwner ?? null,
+      inLockTaskMode: dto.inLockTaskMode ?? prev?.inLockTaskMode ?? null,
       uptimeSec: dto.uptimeSec ?? prev?.uptimeSec ?? null,
       lastExitReason: dto.lastExitReason ?? prev?.lastExitReason ?? null,
       lastExitDescription: dto.lastExitDescription ?? prev?.lastExitDescription ?? null,

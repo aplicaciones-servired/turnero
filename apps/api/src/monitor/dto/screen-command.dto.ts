@@ -22,6 +22,8 @@ const COMMAND_TYPES: ScreenCommandType[] = [
   "open_battery_settings",
   "open_home_settings",
   "update_apk",
+  "exit_kiosk",
+  "enter_kiosk",
 ];
 
 export class ScreenCommandDto {

@@ -12,6 +12,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
@@ -41,13 +42,16 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -99,6 +103,9 @@ public class MainActivity extends Activity {
     private boolean recuperando = false;
     private volatile boolean enPrimerPlano = false;
     private long pausadoEn = 0L;
+    private boolean kioscoPausado = false;
+    private int backTaps = 0;
+    private long lastBackTapMs = 0L;
 
     private PowerManager.WakeLock wakeLock;
     private TextToSpeech tts;
@@ -726,6 +733,8 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {
                 }
                 json.put("isDefaultHome", isDefaultHome);
+                json.put("isDeviceOwner", KioskAdminReceiver.isDeviceOwner(MainActivity.this));
+                json.put("inLockTaskMode", estaEnLockTask());
 
                 boolean exitFound = false;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && am != null) {
@@ -839,6 +848,7 @@ public class MainActivity extends Activity {
         public void openOverlaySettings() {
             handler.post(new Runnable() {
                 @Override public void run() {
+                    salirModoKiosco();
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                             Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -858,6 +868,7 @@ public class MainActivity extends Activity {
         public void openBatterySettings() {
             handler.post(new Runnable() {
                 @Override public void run() {
+                    salirModoKiosco();
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         try {
                             Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
@@ -884,6 +895,7 @@ public class MainActivity extends Activity {
         public void openHomeSettings() {
             handler.post(new Runnable() {
                 @Override public void run() {
+                    salirModoKiosco();
                     try {
                         Intent i = new Intent(Settings.ACTION_HOME_SETTINGS);
                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -897,6 +909,25 @@ public class MainActivity extends Activity {
                         startActivity(i);
                     } catch (Throwable ignored) {
                     }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void exitKioskMode() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    salirModoKiosco();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void enterKioskMode() {
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    kioscoPausado = false;
+                    activarModoKiosco();
                 }
             });
         }
@@ -983,6 +1014,10 @@ public class MainActivity extends Activity {
 
     private void lanzarInstaladorApk() {
         try {
+            if (KioskAdminReceiver.isDeviceOwner(this)) {
+                instalarSilenciosamente(new File(getCacheDir(), "update.apk"));
+                return;
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && !getPackageManager().canRequestPackageInstalls()) {
                 Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -996,6 +1031,90 @@ public class MainActivity extends Activity {
             install.setDataAndType(apkUri, "application/vnd.android.package-archive");
             install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(install);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void instalarSilenciosamente(final File apk) {
+        if (apk == null || !apk.exists()) {
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                PackageInstaller.Session session = null;
+                try {
+                    PackageInstaller installer = getPackageManager().getPackageInstaller();
+                    PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                            PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                    params.setAppPackageName(getPackageName());
+                    int sessionId = installer.createSession(params);
+                    session = installer.openSession(sessionId);
+
+                    InputStream in = new BufferedInputStream(new FileInputStream(apk));
+                    OutputStream out = session.openWrite("turnero-update.apk", 0, apk.length());
+                    byte[] buf = new byte[16384];
+                    int read;
+                    try {
+                        while ((read = in.read(buf)) != -1) {
+                            out.write(buf, 0, read);
+                        }
+                        session.fsync(out);
+                    } finally {
+                        try { out.close(); } catch (Exception ignored) { }
+                        try { in.close(); } catch (Exception ignored) { }
+                    }
+
+                    Intent intent = new Intent(MainActivity.this, InstallResultReceiver.class);
+                    intent.setAction(InstallResultReceiver.ACTION_INSTALL_RESULT);
+                    int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        flags |= PendingIntent.FLAG_MUTABLE;
+                    }
+                    PendingIntent statusIntent = PendingIntent.getBroadcast(
+                            MainActivity.this, 7106, intent, flags);
+                    session.commit(statusIntent.getIntentSender());
+                } catch (Throwable ignored) {
+                } finally {
+                    if (session != null) {
+                        try { session.close(); } catch (Throwable ignored) { }
+                    }
+                }
+            }
+        }, "TurneroSilentInstall").start();
+    }
+
+    private boolean estaEnLockTask() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                return am.getLockTaskModeState() != ActivityManager.LOCK_TASK_MODE_NONE;
+            }
+            return am.isInLockTaskMode();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void activarModoKiosco() {
+        if (kioscoPausado || !KioskAdminReceiver.isDeviceOwner(this)) {
+            return;
+        }
+        try {
+            KioskAdminReceiver.aplicarPoliticasKiosco(this);
+            if (!estaEnLockTask()) {
+                startLockTask();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void salirModoKiosco() {
+        kioscoPausado = true;
+        try {
+            if (estaEnLockTask()) {
+                stopLockTask();
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -1151,6 +1270,20 @@ public class MainActivity extends Activity {
         // Pantalla de consulta: el boton ATRAS no debe cerrar la aplicacion.
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
+            return;
+        }
+        if (estaEnLockTask()) {
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastBackTapMs > 1500L) {
+                backTaps = 0;
+            }
+            lastBackTapMs = now;
+            backTaps++;
+            if (backTaps >= 7) {
+                backTaps = 0;
+                salirModoKiosco();
+                Toast.makeText(this, "Modo Kiosco pausado", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -1177,6 +1310,7 @@ public class MainActivity extends Activity {
         escribirLatido();
         programarAlarma(ALARMA_DEADMAN_MS);
         hideSystemUi();
+        activarModoKiosco();
         if (webView != null) webView.onResume();
         // Si la tele estuvo apagada o en otra app mucho tiempo, la pagina puede
         // haber quedado desconectada: se recarga al volver.

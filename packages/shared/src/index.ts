@@ -111,7 +111,9 @@ export type ScreenCommandType =
   | "open_overlay_settings"
   | "open_battery_settings"
   | "open_home_settings"
-  | "update_apk";
+  | "update_apk"
+  | "exit_kiosk"
+  | "enter_kiosk";
 
 export interface ScreenRemoteCommand {
   id: string;
@@ -138,6 +140,8 @@ export interface ScreenDiagnostics {
   canDrawOverlays?: boolean | null;
   ignoringBatteryOptimizations?: boolean | null;
   isDefaultHome?: boolean | null;
+  isDeviceOwner?: boolean | null;
+  inLockTaskMode?: boolean | null;
   uptimeSec?: number | null;
   lastExitReason?: string | null;
   lastExitDescription?: string | null;

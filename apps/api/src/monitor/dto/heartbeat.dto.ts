@@ -79,6 +79,14 @@ export class HeartbeatDto {
   isDefaultHome?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  isDeviceOwner?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  inLockTaskMode?: boolean;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
